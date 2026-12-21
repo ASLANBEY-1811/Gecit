@@ -93,9 +93,10 @@ def check(ok, msg):
 
 
 def logs():
-    out = adb("logcat", "-d", "-v", "time", check=False)
-    keep = [l for l in out.splitlines() if re.search(r"gecit|Gecit|AndroidRuntime|ActivityTaskManager|ActivityManager.*(Kill|died|crash)|am_finish|Force finishing", l)]
-    print("== Android kayıtları (son 80)\n" + "\n".join(keep[-80:]))
+    out = adb("logcat", "-d", "-v", "time", "-b", "main,system,events", check=False)
+    keep = [l for l in out.splitlines() if re.search(r"app\.gecit|wm_|am_(finish|pause|resume|kill|proc|crash|anr)|Force finishing|FATAL|START u0", l)
+            and "uiautomator" not in l and "GraphicsEnvironment" not in l]
+    print("== Android kayıtları (son 60)\n" + "\n".join(keep[-60:]))
 
 
 try:
@@ -167,7 +168,14 @@ try:
     shot("6-hesap-menusu")
     check(find(["ibrahim@ornek.com olarak giriş yapıldı"], timeout=3) is not None, "menüde giriş yapılan e-posta")
     tap(["Çıkış yap"])
-    tap(["Çıkış yap", "ÇIKIŞ YAP"])  # onay penceresindeki düğme büyük harfle
+    time.sleep(1.5)
+    shot("6b-cikis-onayi")
+    btn = [n for n in dump().iter("node") if (n.get("text") or "") in ("Çıkış yap", "ÇIKIŞ YAP") and n.get("class") == "android.widget.Button"]
+    print("  onay düğmeleri:", [(n.get("text"), n.get("bounds")) for n in btn])
+    if btn:
+        adb("shell", "input", "tap", *map(str, center(btn[0])))
+    time.sleep(2)
+    shot("6c-cikis-sonrasi")
     check(find(["Giriş yap"], timeout=10) is not None, "çıkış sonrası giriş ekranı")
     shot("7-cikis-sonrasi-koyu")
 
