@@ -49,6 +49,7 @@ type meshMsg struct {
 	UDPPort int        `json:"udp_port,omitempty"`
 	SrvKey  string     `json:"server_key,omitempty"` // VPN UDP hızlı yolu için sunucu anahtarı
 	Gateway string     `json:"gateway,omitempty"`    // sunucunun tünel IP'si
+	ACL     *ACL       `json:"acl,omitempty"`        // cihazın P2P'de uygulayacağı erişim kuralları
 	Self    *MeshPeer  `json:"self,omitempty"`
 	Peers   []MeshPeer `json:"peers,omitempty"`
 }
@@ -118,6 +119,13 @@ func (m *meshCoord) prune(valid map[string]bool) {
 	m.broadcastLocked()
 }
 
+// aclChanged: kurallar değişti; tüm cihazlara yeni eş listesi ve kurallar gitsin.
+func (m *meshCoord) aclChanged() {
+	m.mu.Lock()
+	m.broadcastLocked()
+	m.mu.Unlock()
+}
+
 func (m *meshCoord) broadcastLocked() {
 	for _, n := range m.nodes {
 		select {
@@ -134,8 +142,13 @@ func (m *meshCoord) peersFor(self *meshNode) []MeshPeer {
 	if !self.peer {
 		return out
 	}
+	acl := m.srv.flt.acl.Load()
 	for _, n := range m.nodes {
 		if n == self || !n.peer {
+			continue
+		}
+		// Yalnızca aralarında izin olan cihazlar birbirini görür.
+		if !acl.reachable(self.ip, n.ip) && !(n.exit && acl.allowed(self.ip, netip.MustParseAddr("8.8.8.8"), 0)) {
 			continue
 		}
 		out = append(out, MeshPeer{Name: n.name, IP: n.ip.String(), Key: n.pub, Endpoints: n.endpoints(), Exit: n.exit})
@@ -233,9 +246,10 @@ func (m *meshCoord) handleControl(c net.Conn, req *http.Request, u User) {
 	last := ""
 	for {
 		peers := m.peersFor(n)
-		b, _ := json.Marshal(peers)
+		acl := m.srv.flt.acl.Load()
+		b, _ := json.Marshal(meshMsg{Peers: peers, ACL: acl})
 		if string(b) != last {
-			if err := send(meshMsg{Type: "peers", Peers: peers}); err != nil {
+			if err := send(meshMsg{Type: "peers", Peers: peers, ACL: acl}); err != nil {
 				return
 			}
 			last = string(b)

@@ -1,6 +1,11 @@
 // Geçit arayüz metinleri / UI strings
 window.I18N = {
   tr: {
+    access: "Erişim", acl_lede: "Hangi cihazın neye erişebileceğini belirleyin. Kurallar açıkken izin verilmeyen her şey engellenir. Cevap trafiği kendiliğinden geçer.",
+    acl_on: "Erişim kurallarını kullan", acl_tpl: "Hazır şablon:", tpl_home: "Herkes her yere", tpl_guest: "Misafir yalnızca internete",
+    acl_groups: "Gruplar (her satıra bir grup: ad: üye, üye)", acl_from: "Kimden", acl_to: "Nereye", acl_add: "Kural ekle", acl_save: "Kuralları kaydet",
+    acl_help: "Kimden: cihaz adı, group:ad veya * (herkes). Nereye: ad:port (nas:22, nas:8000-8100), ad:* (tüm portlar), *:* (tüm cihazlar), sunucu:443 veya internet. Birden fazlasını virgülle ayırın.",
+    acl_saved: "Erişim kuralları kaydedildi ve tüm cihazlara gönderildi", acl_off_saved: "Erişim kuralları kapatıldı: her cihaz her yere erişebilir", acl_off_q: "Erişim kuralları kapatılsın mı? Tüm cihazlar birbirine ve internete serbestçe erişebilir.", acl_remove: "Kaldır",
     q_great: "Mükemmel bağlantı", q_good: "İyi bağlantı", q_poor: "Zayıf bağlantı", ms: "ms",
     exit_via: "İnternet çıkışı: {n} üzerinden (doğrudan)", exit_wait: "İnternet çıkışı: {n} seçili, doğrudan bağlantı bekleniyor; şimdilik sunucu kullanılıyor",
     exit_server: "İnternet çıkışı: sunucu", use_exit: "İnternete buradan çık", stop_exit: "Çıkışı bırak",
@@ -48,6 +53,11 @@ window.I18N = {
     lost: "Panel ile bağlantı kesildi. Geçit çalışıyor mu?", err_generic: "İşlem başarısız: "
   },
   en: {
+    access: "Access", acl_lede: "Decide which device can reach what. With rules on, anything not allowed is blocked. Reply traffic passes automatically.",
+    acl_on: "Use access rules", acl_tpl: "Template:", tpl_home: "Everyone everywhere", tpl_guest: "Guests: internet only",
+    acl_groups: "Groups (one per line: name: member, member)", acl_from: "From", acl_to: "To", acl_add: "Add rule", acl_save: "Save rules",
+    acl_help: "From: device name, group:name or * (everyone). To: name:port (nas:22, nas:8000-8100), name:* (all ports), *:* (all devices), sunucu:443 or internet. Separate several with commas.",
+    acl_saved: "Access rules saved and sent to all devices", acl_off_saved: "Access rules turned off: every device can reach everything", acl_off_q: "Turn off access rules? All devices will be able to reach each other and the internet freely.", acl_remove: "Remove",
     q_great: "Excellent connection", q_good: "Good connection", q_poor: "Weak connection", ms: "ms",
     exit_via: "Internet exit: via {n} (direct)", exit_wait: "Internet exit: {n} selected, waiting for a direct link; using the server for now",
     exit_server: "Internet exit: server", use_exit: "Use as internet exit", stop_exit: "Stop using as exit",

@@ -122,6 +122,28 @@
       </table>
     </div>
   </section>
+  <section class="view" data-view="access" hidden>
+    <h2 data-i18n="access">Erişim kuralları</h2>
+    <p class="lede" data-i18n="acl_lede">Hangi cihazın neye erişebileceğini belirleyin. Kurallar açıkken izin verilmeyen her şey engellenir. Cevap trafiği kendiliğinden geçer.</p>
+    <label class="switch-row"><input type="checkbox" id="acl-on"><span data-i18n="acl_on">Erişim kurallarını kullan</span></label>
+    <div id="acl-editor" hidden>
+      <div class="acl-templates">
+        <span data-i18n="acl_tpl">Hazır şablon:</span>
+        <button class="btn small ghost" type="button" data-tpl="home" data-i18n="tpl_home">Herkes her yere</button>
+        <button class="btn small ghost" type="button" data-tpl="guest" data-i18n="tpl_guest">Misafir yalnızca internete</button>
+      </div>
+      <label class="field"><span data-i18n="acl_groups">Gruplar (her satıra bir grup: ad: üye, üye)</span>
+        <textarea id="acl-groups" rows="3" spellcheck="false" placeholder="aile: anne, baba"></textarea></label>
+      <div class="acl-head"><span data-i18n="acl_from">Kimden</span><span data-i18n="acl_to">Nereye</span><span></span></div>
+      <div id="acl-rules"></div>
+      <div class="row">
+        <button class="btn" type="button" id="acl-add" data-i18n="acl_add">Kural ekle</button>
+        <button class="btn primary" type="button" id="acl-save" data-i18n="acl_save">Kuralları kaydet</button>
+      </div>
+      <p class="hint" data-i18n="acl_help">Kimden: cihaz adı, group:ad veya * (herkes). Nereye: ad:port (nas:22, nas:8000-8100), ad:* (tüm portlar), *:* (tüm cihazlar), sunucu:443 veya internet. Birden fazlasını virgülle ayırın.</p>
+      <p class="err" id="acl-err" hidden></p>
+    </div>
+  </section>
   <section class="view" data-view="mesh" hidden>
     <h2 data-i18n="mesh_nodes">Mesh cihazları</h2>
     <p class="lede" data-i18n="mesh_lede">Mesh'e katılmış cihazlar ve dışarıdan görünen adresleri. Cihazlar bu adresleri kullanarak birbirine doğrudan bağlanmayı dener.</p>

@@ -301,7 +301,7 @@ func (u *uiServer) api(w http.ResponseWriter, r *http.Request) {
 			for _, x := range cfg.Users {
 				users = append(users, userRow{x.Name, x.IP, x.Disabled, online[x.Name], inMesh[x.Name]})
 			}
-			res = map[string]any{"users": users, "sessions": sess, "mesh": mesh, "subnet": cfg.Subnet,
+			res = map[string]any{"users": users, "sessions": sess, "mesh": mesh, "subnet": cfg.Subnet, "acl": cfg.ACL,
 				"public": cfg.PublicAddr, "mesh_enabled": cfg.MeshUDP != "", "uptime": int(time.Since(u.srv.start).Seconds())}
 		case "users/add":
 			var cc ClientConfig
@@ -316,6 +316,17 @@ func (u *uiServer) api(w http.ResponseWriter, r *http.Request) {
 		case "users/disable":
 			v, _ := boolean("disabled")
 			err = st.SetDisabled(str("name"), v)
+			res = map[string]bool{"ok": err == nil}
+		case "acl":
+			var a *ACLConfig
+			if raw, ok := body["acl"]; ok && raw != nil {
+				b, _ := json.Marshal(raw)
+				a = &ACLConfig{}
+				if err = json.Unmarshal(b, a); err != nil {
+					break
+				}
+			}
+			err = st.SetACL(a)
 			res = map[string]bool{"ok": err == nil}
 		case "users/delete":
 			err = st.DeleteUser(str("name"))

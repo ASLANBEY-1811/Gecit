@@ -33,22 +33,23 @@ type User struct {
 }
 
 type ServerConfig struct {
-	Listen       string   `json:"listen"`
-	PublicAddr   string   `json:"public_addr"` // istemcilerin bağlanacağı adres (host:port)
-	SNI          string   `json:"sni"`
-	Cert         string   `json:"cert"`
-	Key          string   `json:"key"`
-	Subnet       string   `json:"subnet"`
-	DNS          string   `json:"dns"`
-	MagicDNS     *bool    `json:"magic_dns,omitempty"` // cihaz adları (ad.gecit); varsayılan açık
-	MTU          int      `json:"mtu"`
-	TunName      string   `json:"tun_name"`
-	NAT          bool     `json:"nat"`
-	NATInterface string   `json:"nat_interface,omitempty"` // boşsa varsayılan rotadan bulunur
-	PushRoutes   []string `json:"push_routes,omitempty"`   // ev ağı vb. (ör. 192.168.1.0/24)
-	MeshUDP      string   `json:"mesh_udp"`                // mesh UDP portu (ör. ":443"), boşsa mesh kapalı
-	AdminListen  string   `json:"admin_listen"`            // yönetim paneli (ör. 127.0.0.1:7778)
-	Users        []User   `json:"users"`
+	Listen       string     `json:"listen"`
+	PublicAddr   string     `json:"public_addr"` // istemcilerin bağlanacağı adres (host:port)
+	SNI          string     `json:"sni"`
+	Cert         string     `json:"cert"`
+	Key          string     `json:"key"`
+	Subnet       string     `json:"subnet"`
+	DNS          string     `json:"dns"`
+	MagicDNS     *bool      `json:"magic_dns,omitempty"` // cihaz adları (ad.gecit); varsayılan açık
+	MTU          int        `json:"mtu"`
+	TunName      string     `json:"tun_name"`
+	NAT          bool       `json:"nat"`
+	NATInterface string     `json:"nat_interface,omitempty"` // boşsa varsayılan rotadan bulunur
+	PushRoutes   []string   `json:"push_routes,omitempty"`   // ev ağı vb. (ör. 192.168.1.0/24)
+	MeshUDP      string     `json:"mesh_udp"`                // mesh UDP portu (ör. ":443"), boşsa mesh kapalı
+	AdminListen  string     `json:"admin_listen"`            // yönetim paneli (ör. 127.0.0.1:7778)
+	ACL          *ACLConfig `json:"acl,omitempty"`           // erişim kuralları; yoksa her şey serbest
+	Users        []User     `json:"users"`
 }
 
 type ClientConfig struct {
@@ -113,6 +114,9 @@ func loadServerConfig(path string) (*ServerConfig, error) {
 		if _, err := netip.ParsePrefix(r); err != nil {
 			return nil, fmt.Errorf("push_routes %q geçersiz: %w", r, err)
 		}
+	}
+	if err := validateACL(c.ACL, c.Users); err != nil {
+		return nil, fmt.Errorf("acl: %w", err)
 	}
 	return c, nil
 }
@@ -444,4 +448,15 @@ func parseClientURI(s string) (*ClientConfig, error) {
 		PinSHA256: u.Query().Get("pin"), Token: u.User.Username(),
 		FullTunnel: q.Get("full") != "0", Mesh: q.Get("mesh") == "1", SetDNS: true, BlockIPv6: true, TunName: "gecit0",
 	}, nil
+}
+
+// SetACL: erişim kurallarını kaydeder (nil = kapalı, her şey serbest).
+func (s *ConfigStore) SetACL(a *ACLConfig) error {
+	return s.update(func(c *ServerConfig) error {
+		if err := validateACL(a, c.Users); err != nil {
+			return err
+		}
+		c.ACL = a
+		return nil
+	})
 }

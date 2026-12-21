@@ -176,6 +176,45 @@ grep -q "sunucu ile doğrudan" $W/a5.log && bad "UDP engelliyken UDP kuruldu?" |
 nx gsrv iptables -D INPUT -p udp --dport 443 -j DROP
 pkill -INT -f "gecit connect"; sleep 1.5
 
+echo "== erişim kuralları (ACL)"
+python3 - "$W/srv/server.json" "$W/srv/alfa.json" "$W/srv/beta.json" <<'P'
+import json,sys
+c=json.load(open(sys.argv[1])); c["acl"]={"rules":[{"from":["alfa"],"to":["beta:9200","internet"]},{"from":["beta"],"to":["internet"]}]}; json.dump(c,open(sys.argv[1],"w"))
+a=json.load(open(sys.argv[2])); a.update(full_tunnel=True, mesh=True, exit_node=""); json.dump(a,open(sys.argv[2],"w"))
+b=json.load(open(sys.argv[3])); b.update(full_tunnel=False, mesh=True, offer_exit=False); json.dump(b,open(sys.argv[3],"w"))
+P
+pkill -HUP -f "gecit server"; sleep 1
+grep -q "reloaded" $W/srv.log && ok "kurallar çalışan sunucuya yüklendi (SIGHUP)" || bad "yeniden yükleme yok"
+nsenter --net=$NS/gclb env GECIT_HOME=$W/b $BIN connect -config $W/srv/beta.json > $W/b6.log 2>&1 &
+nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_DNS=file GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a6.log 2>&1 &
+for i in $(seq 1 40); do grep -q "beta ile doğrudan" $W/a6.log && break; sleep 0.3; done
+cat > $W/srv2.py <<'P'
+import socket,sys,threading
+def serve(p):
+    s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind((sys.argv[1],p));s.listen(5)
+    while True:
+        c,_=s.accept();c.sendall(b'ok%d'%p);c.close()
+for p in (9200,9201): threading.Thread(target=serve,args=(p,),daemon=True).start()
+threading.Event().wait(60)
+P
+(nx gclb python3 $W/srv2.py 10.8.0.3 &) ; (nx gcla python3 $W/srv2.py 10.8.0.2 &) ; sleep 0.7
+tc(){ nx $1 python3 -c "
+import socket
+try:
+    s=socket.create_connection(('$2',$3),3);print(s.recv(10).decode())
+except Exception as e: print('ENGEL')"; }
+r=$(tc gcla 10.8.0.3 9200); [ "$r" = "ok9200" ] && ok "alfa -> beta:9200 izinli (P2P)" || bad "izinli port: '$r'"
+r=$(tc gcla 10.8.0.3 9201); [ "$r" = "ENGEL" ] && ok "alfa -> beta:9201 engellendi" || bad "yasak port açık: '$r'"
+r=$(tc gclb 10.8.0.2 9200); [ "$r" = "ENGEL" ] && ok "beta -> alfa yeni bağlantı engellendi" || bad "ters yön açık: '$r'"
+r=$(nx gclb curl -s -m 3 http://sunucu.gecit/ 2>/dev/null; nx gclb python3 $W/dnsq.py beta.gecit); [ "$r" = "10.8.0.3" ] && ok "DNS kurallardan bağımsız çalışıyor" || bad "DNS: '$r'"
+python3 - "$W/srv/server.json" <<'P'
+import json,sys
+c=json.load(open(sys.argv[1])); c.pop("acl",None); json.dump(c,open(sys.argv[1],"w"))
+P
+pkill -HUP -f "gecit server"; sleep 1.5
+r=$(tc gcla 10.8.0.3 9201); [ "$r" = "ok9201" ] && ok "kurallar kaldırılınca erişim serbest" || bad "ACL kaldırma: '$r'"
+pkill -INT -f "gecit connect"; sleep 1.5
+
 echo "== güvenlik / security"
 # Yanlış token
 python3 - "$W/srv/alfa.json" "$W/bad.json" <<'P'

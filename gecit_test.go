@@ -673,3 +673,170 @@ func TestMagicDNS(t *testing.T) {
 		t.Fatalf("iletme: %v", err)
 	}
 }
+
+func tcpPacket(src, dst string, sp, dp uint16, payload string) []byte {
+	p := make([]byte, 20+20+len(payload))
+	p[0], p[8], p[9] = 0x45, 64, 6
+	binary.BigEndian.PutUint16(p[2:], uint16(len(p)))
+	s, d := netip.MustParseAddr(src).As4(), netip.MustParseAddr(dst).As4()
+	copy(p[12:], s[:])
+	copy(p[16:], d[:])
+	binary.BigEndian.PutUint16(p[20:], sp)
+	binary.BigEndian.PutUint16(p[22:], dp)
+	p[32] = 5 << 4
+	copy(p[40:], payload)
+	return p
+}
+
+func TestACLRules(t *testing.T) {
+	users := map[string]netip.Addr{
+		"anne": netip.MustParseAddr("10.8.0.2"), "baba": netip.MustParseAddr("10.8.0.3"),
+		"nas": netip.MustParseAddr("10.8.0.4"), "konuk": netip.MustParseAddr("10.8.0.5"),
+	}
+	cfg := &ACLConfig{
+		Groups: map[string][]string{"aile": {"anne", "Baba"}},
+		Rules: []ACLRuleConfig{
+			{From: []string{"group:aile"}, To: []string{"nas:22,8000-8100", "internet"}},
+			{From: []string{"konuk"}, To: []string{"internet"}},
+			{From: []string{"nas"}, To: []string{"sunucu:443"}},
+		},
+	}
+	a, err := compileACL(cfg, users, netip.MustParsePrefix("10.8.0.0/24"), netip.MustParseAddr("10.8.0.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip := netip.MustParseAddr
+	cases := []struct {
+		src, dst string
+		port     uint16
+		want     bool
+	}{
+		{"10.8.0.2", "10.8.0.4", 22, true},    // aile -> nas:22
+		{"10.8.0.3", "10.8.0.4", 8050, true},  // aralık
+		{"10.8.0.3", "10.8.0.4", 8101, false}, // aralık dışı
+		{"10.8.0.2", "10.8.0.4", 80, false},   // izin yok
+		{"10.8.0.2", "1.1.1.1", 443, true},    // aile -> internet
+		{"10.8.0.5", "1.1.1.1", 443, true},    // konuk -> internet
+		{"10.8.0.5", "10.8.0.4", 22, false},   // konuk -> nas YASAK
+		{"10.8.0.5", "10.8.0.2", 0, false},    // konuk -> anne (ping) YASAK
+		{"10.8.0.4", "1.1.1.1", 80, false},    // nas -> internet YASAK
+		{"10.8.0.4", "10.8.0.1", 443, true},   // nas -> sunucu:443
+		{"10.8.0.5", "10.8.0.1", 53, true},    // DNS her zaman
+		{"10.8.0.5", "10.8.0.1", 0, true},     // sunucuya ping her zaman
+		{"10.8.0.5", "10.8.0.1", 22, false},   // sunucu SSH yasak
+	}
+	for _, c := range cases {
+		if got := a.allowed(ip(c.src), ip(c.dst), c.port); got != c.want {
+			t.Errorf("%s -> %s:%d = %v, beklenen %v", c.src, c.dst, c.port, got, c.want)
+		}
+	}
+	if !a.reachable(ip("10.8.0.4"), ip("10.8.0.2")) || a.reachable(ip("10.8.0.5"), ip("10.8.0.4")) {
+		t.Error("reachable hatalı")
+	}
+	// Bağlantı takibi: nas'ın anne'ye cevabı izinli, nas'ın anne'ye yeni bağlantısı değil.
+	var f filter
+	f.acl.Store(a)
+	if !f.check(tcpPacket("10.8.0.2", "10.8.0.4", 40000, 22, "syn"), ip("10.8.0.2")) {
+		t.Fatal("izinli istek reddedildi")
+	}
+	if !f.check(tcpPacket("10.8.0.4", "10.8.0.2", 22, 40000, "cevap"), ip("10.8.0.4")) {
+		t.Fatal("cevap paketi reddedildi")
+	}
+	if f.check(tcpPacket("10.8.0.4", "10.8.0.2", 22, 40001, "yeni"), ip("10.8.0.4")) {
+		t.Fatal("cevap olmayan paket kabul edildi")
+	}
+	if f.check(tcpPacket("10.8.0.9", "10.8.0.4", 1, 22, "sahte"), ip("10.8.0.2")) {
+		t.Fatal("başkası adına paket kabul edildi")
+	}
+	// Hatalı yapılandırmalar
+	for _, bad := range []*ACLConfig{
+		{Rules: nil},
+		{Rules: []ACLRuleConfig{{From: []string{"group:yok"}, To: []string{"*:*"}}}},
+		{Rules: []ACLRuleConfig{{From: []string{"*"}, To: []string{"nas"}}}},
+		{Rules: []ACLRuleConfig{{From: []string{"*"}, To: []string{"nas:70000"}}}},
+		{Rules: []ACLRuleConfig{{From: []string{"*"}, To: []string{"nas:90-80"}}}},
+	} {
+		if err := validateACL(bad, nil); err == nil {
+			t.Errorf("hatalı ACL kabul edildi: %+v", bad)
+		}
+	}
+	// ACL yok: her şey serbest
+	var open filter
+	if !open.check([]byte{1, 2, 3}, ip("10.8.0.2")) {
+		t.Error("ACL yokken paket reddedildi")
+	}
+}
+
+// Sunucu üzerinden (TLS tüneli) gerçek trafikte ACL uygulanmalı.
+func TestACLServerTunnel(t *testing.T) {
+	env := startServer(t)
+	ca, _ := env.store.AddUser("anne")
+	cb, _ := env.store.AddUser("konuk")
+	if err := env.store.SetACL(&ACLConfig{Rules: []ACLRuleConfig{
+		{From: []string{"anne"}, To: []string{"*:*", "internet"}},
+		{From: []string{"konuk"}, To: []string{"internet"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	a := connectClient(t, env, ca)
+	k := connectClient(t, env, cb)
+	k.dev.in <- tcpPacket("10.8.0.3", "1.1.1.1", 5000, 443, "konuk-internet")
+	waitPkt(t, env.dev.out, "konuk-internet")
+	k.dev.in <- tcpPacket("10.8.0.3", "10.8.0.2", 5000, 22, "konuk-anne")
+	noPkt(t, env.dev.out, "konuk-anne")
+	a.dev.in <- tcpPacket("10.8.0.2", "10.8.0.3", 6000, 80, "anne-konuk")
+	waitPkt(t, env.dev.out, "anne-konuk")
+	// konuk'un anne'ye cevabı (bağlantı takibi) geçmeli
+	k.dev.in <- tcpPacket("10.8.0.3", "10.8.0.2", 80, 6000, "konuk-cevap")
+	waitPkt(t, env.dev.out, "konuk-cevap")
+	// Kuralları kaldır: konuk artık anne'ye erişebilir
+	env.store.SetACL(nil)
+	k.dev.in <- tcpPacket("10.8.0.3", "10.8.0.2", 5001, 22, "serbest")
+	waitPkt(t, env.dev.out, "serbest")
+}
+
+func TestACLMesh(t *testing.T) {
+	env := startServer(t)
+	ca, _ := env.store.AddUser("alfa")
+	cb, _ := env.store.AddUser("beta")
+	cc, _ := env.store.AddUser("konuk")
+	env.store.SetACL(&ACLConfig{Rules: []ACLRuleConfig{{From: []string{"alfa"}, To: []string{"beta:22"}}}})
+	srv := netip.MustParseAddrPort(env.addr).Addr()
+	mk := func(cfg ClientConfig, ip string) (*Mesh, *fakeTun) {
+		dev := newFakeTun()
+		m, err := newMesh(newKey(), dev, netip.MustParseAddr(ip), srv, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(m.Close)
+		go m.runControl(func(ctx context.Context) (net.Conn, error) { return dialTLS(ctx, env.addr, &cfg) }, cfg.Token, cfg.SNI)
+		return m, dev
+	}
+	ma, da := mk(ca, "10.8.0.2")
+	mb, db := mk(cb, "10.8.0.3")
+	mc, _ := mk(cc, "10.8.0.4")
+	for i := 0; i < 100; i++ {
+		_, _, pa := ma.Status()
+		if len(pa) == 1 && pa[0].Direct {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_, _, pa := ma.Status()
+	_, _, pc := mc.Status()
+	if len(pa) != 1 || pa[0].Name != "beta" || !pa[0].Direct {
+		t.Fatalf("alfa yalnızca beta'yı görmeli ve doğrudan bağlanmalı: %+v", pa)
+	}
+	if len(pc) != 0 {
+		t.Fatalf("konuk hiçbir cihazı görmemeli: %+v", pc)
+	}
+	send := func(m *Mesh, p []byte) { m.flt.recordOut(p); m.TrySend(p) }
+	send(ma, tcpPacket("10.8.0.2", "10.8.0.3", 40000, 22, "izinli-22"))
+	waitPkt(t, db.out, "izinli-22")
+	send(ma, tcpPacket("10.8.0.2", "10.8.0.3", 40000, 80, "yasak-80"))
+	noPkt(t, db.out, "yasak-80")
+	send(mb, tcpPacket("10.8.0.3", "10.8.0.2", 22, 40000, "cevap-22"))
+	waitPkt(t, da.out, "cevap-22")
+	send(mb, tcpPacket("10.8.0.3", "10.8.0.2", 5555, 22, "beta-yeni"))
+	noPkt(t, da.out, "beta-yeni")
+}

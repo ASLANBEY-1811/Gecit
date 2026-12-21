@@ -80,6 +80,7 @@ type Mesh struct {
 	exitName      atomic.Pointer[string]   // kullanılacak çıkış noktasının adı
 	exitPeer      atomic.Pointer[meshPeer] // çözülmüş çıkış eşi
 	serverPeer    atomic.Pointer[meshPeer] // sunucu (UDP hızlı yol)
+	flt           filter                   // sunucudan gelen erişim kuralları (P2P gelen trafik için)
 	noUDP         bool                     // UDP hızlı yolu kapat (yalnızca TLS)
 	peerMode      bool                     // diğer cihazlarla P2P (mesh açık)
 	server        netip.Addr
@@ -270,6 +271,12 @@ func (m *Mesh) controlOnce(dial func(ctx context.Context) (net.Conn, error), tok
 			m.pingServer()
 			log.Printf("mesh çevrimiçi / online (%s)", msg.Self.IP)
 		case "peers":
+			if msg.ACL != nil {
+				if err := msg.ACL.prepare(); err != nil {
+					return fmt.Errorf("acl: %w", err)
+				}
+			}
+			m.flt.acl.Store(msg.ACL)
 			m.setPeers(msg.Peers)
 		}
 	}
@@ -620,6 +627,11 @@ func (m *Mesh) handleData(pkt []byte, src netip.AddrPort, now time.Time) {
 	// Hedef bu cihaz olmalı; ya da bu cihaz çıkış noktasıysa genel internet.
 	// (Eşlerin bu cihazın yerel ağına sızması engellenir.)
 	if d, _ := ipv4Dst(plain); d != m.selfIP && (p.isServer || !(m.advertiseExit.Load() && publicDst(d))) {
+		return
+	}
+	// Erişim kuralları: P2P gelen trafik burada denetlenir (sunucu üzerinden
+	// gelenler sunucuda denetlendi).
+	if !p.isServer && !m.flt.check(plain, p.ip) {
 		return
 	}
 	p.rx.Add(uint64(len(plain)))

@@ -163,9 +163,13 @@ func tunReader(dev Device, out chan []byte, mesh func() *Mesh, tx *atomic.Uint64
 		if n == 0 {
 			continue
 		}
-		if m := mesh(); m != nil && m.TrySend(buf[:n]) {
-			tx.Add(uint64(n))
-			continue
+		m := mesh()
+		if m != nil {
+			m.flt.recordOut(buf[:n]) // kendi başlattığımız akışların cevapları içeri alınabilsin
+			if m.TrySend(buf[:n]) {
+				tx.Add(uint64(n))
+				continue
+			}
 		}
 		p := getPkt(n)
 		copy(p, buf[:n])

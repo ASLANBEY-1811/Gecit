@@ -69,6 +69,7 @@ func (l *hsLimiter) release(ip netip.Addr) {
 
 type Server struct {
 	hs    hsLimiter
+	flt   filter      // erişim kuralları + bağlantı takibi
 	dnsOn atomic.Bool // MagicDNS tünel IP'sinde çalışıyor mu
 	store *ConfigStore
 	dev   Device
@@ -93,8 +94,8 @@ func newServer(store *ConfigStore, dev Device) *Server {
 		start: time.Now(),
 	}
 	s.mesh = newMeshCoord(s)
-	s.setUsers(cfg.Users)
-	store.onChange = func(c ServerConfig) { s.setUsers(c.Users) }
+	s.applyConfig(cfg)
+	store.onChange = s.applyConfig
 	return s
 }
 
@@ -128,8 +129,26 @@ func (s *Server) setUsers(us []User) {
 	s.mesh.vpn.prune(func(a netip.Addr) bool { return ips[a] })
 }
 
-// aclAllow: paketin gönderen için izinli olup olmadığı (erişim kuralları).
-func (s *Server) aclAllow(pkt []byte, from netip.Addr) bool { return true }
+// applyConfig: kullanıcılar ve erişim kuralları değişince çağrılır.
+func (s *Server) applyConfig(c ServerConfig) {
+	users := map[string]netip.Addr{}
+	for _, u := range c.Users {
+		if a, err := netip.ParseAddr(u.IP); err == nil && !u.Disabled {
+			users[u.Name] = a
+		}
+	}
+	acl, err := compileACL(c.ACL, users, netip.MustParsePrefix(c.Subnet).Masked(), s.gw.Addr())
+	if err != nil {
+		s.logf("uyarı: erişim kuralları derlenemedi, eski kurallar geçerli: %v", err)
+	} else {
+		s.flt.acl.Store(acl)
+	}
+	s.setUsers(c.Users)
+	s.mesh.aclChanged()
+}
+
+// aclAllow: paket, gönderen cihaz için erişim kurallarına uygun mu.
+func (s *Server) aclAllow(pkt []byte, from netip.Addr) bool { return s.flt.check(pkt, from) }
 
 func (s *Server) auth(r *http.Request) (User, bool) {
 	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")

@@ -76,7 +76,7 @@
 
   const TABS = {
     client: [["home", "connection"], ["devices", "devices"], ["profiles", "profiles"], ["logs", "logs"]],
-    server: [["overview", "overview"], ["mesh", "mesh"], ["logs", "logs"]]
+    server: [["overview", "overview"], ["access", "access"], ["mesh", "mesh"], ["logs", "logs"]]
   };
   function buildTabs() {
     const nav = $("tabs"); nav.textContent = "";
@@ -338,6 +338,7 @@
 
   // ---------------- sunucu ----------------
   function renderServer(d) {
+    if (!aclLoaded) { aclLoaded = true; aclFill(d.acl); }
     const stats = $("srv-stats"); stats.textContent = "";
     [[t("s_online"), d.sessions.length], [t("s_users"), d.users.length], [t("s_mesh"), d.mesh_enabled ? d.mesh.length : "—"], [t("s_uptime"), dur(d.uptime)]]
       .forEach(([k, v]) => { const w = el("div"); w.appendChild(el("dt", "", k)); w.appendChild(el("dd", "", String(v))); stats.appendChild(w); });
@@ -385,6 +386,55 @@
     });
   }
 
+  // ---------------- erişim kuralları ----------------
+  let aclLoaded = false;
+  function aclRow(from, to) {
+    const row = el("div", "acl-row");
+    const f = el("input"); f.value = from || ""; f.placeholder = "group:aile, telefon"; f.className = "acl-from";
+    const tt = el("input"); tt.value = to || ""; tt.placeholder = "nas:22, internet"; tt.className = "acl-to";
+    const rm = el("button", "btn small ghost warn", t("acl_remove")); rm.type = "button"; rm.onclick = () => row.remove();
+    row.append(f, tt, rm);
+    $("acl-rules").appendChild(row);
+  }
+  function aclFill(acl) {
+    $("acl-on").checked = !!acl;
+    $("acl-editor").hidden = !acl;
+    $("acl-rules").textContent = "";
+    $("acl-groups").value = acl && acl.groups ? Object.entries(acl.groups).map(([g, m]) => g + ": " + m.join(", ")).join("\n") : "";
+    ((acl && acl.rules) || []).forEach((r) => aclRow(r.from.join(", "), r.to.join(", ")));
+    if (acl && !(acl.rules || []).length) aclRow("*", "*:*, internet");
+  }
+  function aclCollect() {
+    const split = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
+    const groups = {};
+    $("acl-groups").value.split("\n").forEach((line) => {
+      const i = line.indexOf(":"); if (i < 1) return;
+      groups[line.slice(0, i).trim()] = split(line.slice(i + 1));
+    });
+    const rules = [...document.querySelectorAll(".acl-row")].map((r) => ({ from: split(r.querySelector(".acl-from").value), to: split(r.querySelector(".acl-to").value) }))
+      .filter((r) => r.from.length && r.to.length);
+    return Object.keys(groups).length ? { groups, rules } : { rules };
+  }
+  function initACL() {
+    $("acl-on").onchange = async (e) => {
+      if (e.target.checked) { aclFill({ rules: [{ from: ["*"], to: ["*:*", "internet"] }] }); return; }
+      if (!(await confirmBox(t("acl_off_q"), t("acl_save")))) { e.target.checked = true; return; }
+      api("acl", { acl: null }).then(() => { aclFill(null); toast(t("acl_off_saved")); }, fail);
+    };
+    $("acl-add").onclick = () => aclRow("", "");
+    document.querySelectorAll("[data-tpl]").forEach((b) => b.onclick = () => {
+      if (b.dataset.tpl === "home") aclFill({ rules: [{ from: ["*"], to: ["*:*", "internet"] }] });
+      // Kurallar yalnızca izin verir: misafirin "*" kuralına girmemesi için mevcut
+      // cihazlar "aile" grubuna, yeniler "misafir" grubuna eklenir.
+      else aclFill({ groups: { aile: ((last && last.users) || []).map((u) => u.name), misafir: [] },
+        rules: [{ from: ["group:aile"], to: ["*:*", "internet"] }, { from: ["group:misafir"], to: ["internet"] }] });
+    });
+    $("acl-save").onclick = () => {
+      $("acl-err").hidden = true;
+      api("acl", { acl: aclCollect() }).then(() => toast(t("acl_saved")), (e) => { $("acl-err").textContent = e.message; $("acl-err").hidden = false; });
+    };
+  }
+
   function share(name, uri, qr) {
     $("share-qr").hidden = !qr;
     if (qr) $("share-qr").src = qr;
@@ -395,6 +445,7 @@
   }
 
   function initServer() {
+    initACL();
     $("add-user").onsubmit = (e) => {
       e.preventDefault();
       const name = $("new-user").value.trim();
