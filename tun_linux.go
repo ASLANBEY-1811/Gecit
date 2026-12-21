@@ -16,6 +16,7 @@ import (
 	"os"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -58,9 +59,17 @@ func openTun(name string, addr netip.Prefix, mtu int) (*linuxTun, error) {
 	var ifr ifreq
 	copy(ifr.name[:15], name)
 	binary.NativeEndian.PutUint16(ifr.data[:2], iffTUN|iffNoPI)
-	if err := ioctl(fd, tunSetIFF, unsafe.Pointer(&ifr)); err != nil {
+	// Arayüz meşgulse (ör. önceki örnek kapanıyor) birkaç saniye yeniden dene.
+	var serr error
+	for try := 0; try < 20; try++ {
+		if serr = ioctl(fd, tunSetIFF, unsafe.Pointer(&ifr)); serr != syscall.EBUSY {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if serr != nil {
 		syscall.Close(fd)
-		return nil, fmt.Errorf("TUNSETIFF: %w", err)
+		return nil, fmt.Errorf("TUNSETIFF (%s başka bir Geçit tarafından kullanılıyor olabilir): %w", name, serr)
 	}
 	if err := syscall.SetNonblock(fd, true); err != nil {
 		syscall.Close(fd)

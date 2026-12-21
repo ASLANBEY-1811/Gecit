@@ -259,3 +259,7 @@ func platGateway() (netip.Addr, error) {
 	}
 	return netip.ParseAddr(gw)
 }
+
+func platShareLAN(dev TunDev, vpn netip.Prefix, lans []netip.Prefix) (func(), error) {
+	return nil, errors.New("yerel ağ paylaşımı şimdilik yalnızca Linux'ta / LAN sharing is Linux-only for now")
+}

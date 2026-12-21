@@ -29,6 +29,10 @@ Geçit iki işi tek programda yapar:
 | Cihaz adları | `laptop.gecit`, `ev-pc.gecit` gibi adlarla erişim (MagicDNS) |
 | Çıkış noktası | İnternete sunucu yerine evdeki bir Linux cihaz üzerinden çıkma (exit node) |
 | Kolay kurulum | QR kodla telefon ekleme, Windows tepsi simgesi, bilgisayar açılınca otomatik başlama |
+| UDP hızlı yol | VPN trafiği şifreli UDP ile akar (%1 paket kaybında TCP'den ~14 kat hızlı); UDP engelliyse HTTPS görünümlü TLS'e otomatik döner |
+| Erişim kuralları | "telefon yalnızca nas:22", "misafir yalnızca internet" gibi kurallar; yönetim panelinde düzenleyici |
+| Yerel ağ paylaşımı | Evdeki bir Linux cihaz tüm ev ağını (yazıcı, kamera, NAS) güvenle paylaşır |
+| Modem port açma | UPnP, NAT-PMP ve PCP ile mesh portu modemde otomatik açılır, doğrudan bağlantı şansı artar |
 | Platformlar | Sunucu: Linux · Masaüstü: Linux, Windows, macOS · Mobil: Android, iOS (kaynak kod) |
 | Bağımlılık | Yok. Tek dosya, yalnızca Go standart kütüphanesi |
 
@@ -107,6 +111,33 @@ Sunucunun kendisi `sunucu.gecit`'tir. Ad çözümlemesi sunucu üzerinden şifre
 Tam tünelde tüm DNS sorgularınız da sunucu üzerinden gider. Bölünmüş tünelde yalnızca `.gecit` adları gider.
 Kapatmak için `server.json`'a `"magic_dns": false` ekleyin.
 
+### Yerel ağ paylaşımı (alt ağ yönlendirici)
+
+Evdeki bir Linux cihaz (ör. Raspberry Pi), **Profiller**'de **Yerel ağımı paylaş** alanına
+`192.168.1.0/24` gibi ev ağını yazarsa, diğer cihazlarınız o ağdaki yazıcıya, kameraya ve NAS'a
+dışarıdan erişebilir. Mümkünse doğrudan (P2P), değilse sunucu üzerinden. Kendi yerel ağınızla
+çakışan paylaşımlar otomatik olarak atlanır.
+
+### Erişim kuralları (ACL)
+
+Yönetim panelinde **Erişim** sekmesinden ya da `server.json` içinde:
+
+```json
+"acl": {
+  "groups": { "aile": ["anne", "baba"] },
+  "rules": [
+    { "from": ["group:aile"], "to": ["*:*", "internet"] },
+    { "from": ["telefon"],    "to": ["nas:22,80", "192.168.1.0/24:*"] },
+    { "from": ["konuk"],      "to": ["internet"] }
+  ]
+}
+```
+
+Kurallar açıkken izin verilmeyen her şey engellenir. Cevap trafiği bağlantı takibiyle kendiliğinden
+geçer. "internet" izni, paylaşılan ev ağlarına erişim anlamına gelmez; onlar ayrıca (ör.
+`192.168.1.0/24:*`) izin ister. Kurallar sunucuda ve doğrudan bağlantılarda alıcı cihazda uygulanır.
+Birbirine hiç izni olmayan cihazlar birbirini göremez bile.
+
 ### Çıkış noktası (exit node)
 
 İnternete sunucunun değil, örneğin **evinizin** bağlantısından çıkmak için:
@@ -158,8 +189,7 @@ Değişiklikten sonra: `sudo systemctl reload gecit` (kullanıcılar) veya `rest
 
 ## Bilinen sınırlamalar
 
-- Sunucu tüneli TCP üzerindedir. Çok kayıplı ağlarda UDP tabanlı VPN'lerden yavaş olabilir
-  (mesh P2P trafiği UDP'dir).
+- UDP engelli ağlarda trafik TLS (TCP) üzerinden gider. Bu yol çok kayıplı ağlarda daha yavaştır.
 - Go'nun TLS parmak izi tarayıcılardan farklıdır. Çok gelişmiş DPI bunu ayırt edebilir.
 - Mobil uygulamalarda mesh P2P yok (telefonlar diğer cihazlara sunucu üzerinden ulaşır).
 - Windows, macOS, Android ve iOS sürümleri GitHub'da otomatik derlenir. Linux sürümü her derlemede
@@ -190,6 +220,8 @@ dependency-free Go binary.
 - **UI:** bilingual (Turkish/English) local web app with light and dark themes, live speed chart, latency/quality indicator and notifications.
   The admin panel shows QR codes for adding phones.
 - **MagicDNS:** reach devices by name (`laptop.gecit`). **Exit nodes:** route your internet through a Linux device at home.
+- **UDP fast path:** the VPN runs over encrypted UDP (~14x faster than TCP at 1% loss) and falls back to HTTPS-looking TLS when UDP is blocked.
+- **Access rules (ACL)**, **subnet routers** (share a home LAN) and **automatic router port mapping** (UPnP, NAT-PMP, PCP).
 - **Desktop:** Windows tray icon, start at login on Windows/macOS/Linux.
 
 ### Quick start

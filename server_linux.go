@@ -84,6 +84,16 @@ func runServer(cfgPath string) error {
 	}
 
 	srv := newServer(store, dev)
+	srv.routeHook = func(add, del []netip.Prefix) { // paylaşılan ağlar için çekirdek rotaları
+		for _, p := range add {
+			if err := addRoute(Route{Dst: p, Index: dev.index}); err != nil {
+				log.Printf("uyarı: rota %s: %v", p, err)
+			}
+		}
+		for _, p := range del {
+			delRoute(Route{Dst: p, Index: dev.index})
+		}
+	}
 
 	if cfg.magicDNS() {
 		if d, err := startDNS(srv, cfg.DNS); err != nil {

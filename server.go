@@ -67,19 +67,28 @@ func (l *hsLimiter) release(ip netip.Addr) {
 	l.total--
 }
 
+type routeOwner struct {
+	pfx netip.Prefix
+	ip  netip.Addr
+}
+
 type Server struct {
-	hs    hsLimiter
-	flt   filter      // erişim kuralları + bağlantı takibi
-	dnsOn atomic.Bool // MagicDNS tünel IP'sinde çalışıyor mu
-	store *ConfigStore
-	dev   Device
-	gw    netip.Prefix // sunucunun tünel adresi (ör. 10.8.0.1/24)
-	mesh  *meshCoord
-	mu    sync.RWMutex
-	users map[string]User // token hash -> kullanıcı
-	sess  map[netip.Addr]*session
-	logf  func(string, ...any)
-	start time.Time
+	hs        hsLimiter
+	routeMu   sync.RWMutex
+	routeSync sync.Mutex
+	owners    []routeOwner                  // en uzun önek önce
+	routeHook func(add, del []netip.Prefix) // çekirdek rotaları (Linux)
+	flt       filter                        // erişim kuralları + bağlantı takibi
+	dnsOn     atomic.Bool                   // MagicDNS tünel IP'sinde çalışıyor mu
+	store     *ConfigStore
+	dev       Device
+	gw        netip.Prefix // sunucunun tünel adresi (ör. 10.8.0.1/24)
+	mesh      *meshCoord
+	mu        sync.RWMutex
+	users     map[string]User // token hash -> kullanıcı
+	sess      map[netip.Addr]*session
+	logf      func(string, ...any)
+	start     time.Time
 }
 
 func newServer(store *ConfigStore, dev Device) *Server {
@@ -138,6 +147,9 @@ func (s *Server) applyConfig(c ServerConfig) {
 		}
 	}
 	acl, err := compileACL(c.ACL, users, netip.MustParsePrefix(c.Subnet).Masked(), s.gw.Addr())
+	if acl != nil {
+		acl.Routes = s.allRoutes(c)
+	}
 	if err != nil {
 		s.logf("uyarı: erişim kuralları derlenemedi, eski kurallar geçerli: %v", err)
 	} else {
@@ -145,6 +157,82 @@ func (s *Server) applyConfig(c ServerConfig) {
 	}
 	s.setUsers(c.Users)
 	s.mesh.aclChanged()
+}
+
+// allRoutes: sunucunun ve cihazların paylaştığı tüm yerel ağlar.
+func (s *Server) allRoutes(c ServerConfig) []netip.Prefix {
+	var out []netip.Prefix
+	for _, r := range c.PushRoutes {
+		if p, err := netip.ParsePrefix(r); err == nil {
+			out = append(out, p.Masked())
+		}
+	}
+	s.routeMu.RLock()
+	for _, o := range s.owners {
+		out = append(out, o.pfx)
+	}
+	s.routeMu.RUnlock()
+	return out
+}
+
+// routesChanged: cihazların paylaştığı ağlar değişti; yönlendirme tablosunu,
+// çekirdek rotalarını ve erişim kurallarını güncelle.
+func (s *Server) routesChanged() {
+	// Ayrılma/katılma olayları eş zamanlı gelebilir: sırayla ve her seferinde
+	// güncel durumdan hesapla (yoksa çekirdek rotası yanlışlıkla silinebilir).
+	s.routeSync.Lock()
+	defer s.routeSync.Unlock()
+	m := s.mesh.Routes()
+	var owners []routeOwner
+	for p, ip := range m {
+		owners = append(owners, routeOwner{p, ip})
+	}
+	sort.Slice(owners, func(i, j int) bool { return owners[i].pfx.Bits() > owners[j].pfx.Bits() })
+	s.routeMu.Lock()
+	old := map[netip.Prefix]bool{}
+	for _, o := range s.owners {
+		old[o.pfx] = true
+	}
+	s.owners = owners
+	s.routeMu.Unlock()
+	var add, del []netip.Prefix
+	for p := range m {
+		if !old[p] {
+			add = append(add, p)
+		}
+		delete(old, p)
+	}
+	for p := range old {
+		del = append(del, p)
+	}
+	if s.routeHook != nil && (len(add) > 0 || len(del) > 0) {
+		s.routeHook(add, del)
+	}
+	for _, p := range add {
+		s.logf("yerel ağ paylaşıldı / subnet route: %s -> %s", p, m[p])
+	}
+	s.applyConfig(s.store.Get())
+}
+
+// srcOK: client'tan gelen paketin kaynak adresi geçerli mi.
+func (s *Server) srcOK(src, client netip.Addr) bool {
+	if src == client {
+		return true
+	}
+	o, ok := s.ownerOf(src)
+	return ok && o == client
+}
+
+// ownerOf: hedef, bir cihazın paylaştığı ağdaysa o cihazın tünel IP'si.
+func (s *Server) ownerOf(dst netip.Addr) (netip.Addr, bool) {
+	s.routeMu.RLock()
+	defer s.routeMu.RUnlock()
+	for _, o := range s.owners {
+		if o.pfx.Contains(dst) {
+			return o.ip, true
+		}
+	}
+	return netip.Addr{}, false
 }
 
 // aclAllow: paket, gönderen cihaz için erişim kurallarına uygun mu.
@@ -173,14 +261,28 @@ func (s *Server) tunLoop() error {
 		if !ok {
 			continue
 		}
-		if s.mesh.vpn.trySend(dst, buf[:n], time.Now()) {
+		now := time.Now()
+		if s.mesh.vpn.trySend(dst, buf[:n], now) {
 			continue // UDP hızlı yol
 		}
 		s.mu.RLock()
 		ss := s.sess[dst]
 		s.mu.RUnlock()
 		if ss == nil {
-			continue
+			// Hedef bir cihazın paylaştığı yerel ağdaysa ona gönder.
+			owner, ok := s.ownerOf(dst)
+			if !ok {
+				continue
+			}
+			if s.mesh.vpn.trySend(owner, buf[:n], now) {
+				continue
+			}
+			s.mu.RLock()
+			ss = s.sess[owner]
+			s.mu.RUnlock()
+			if ss == nil {
+				continue
+			}
 		}
 		p := getPkt(n)
 		copy(p, buf[:n])
@@ -332,8 +434,9 @@ func (s *Server) handleTunnel(c net.Conn, br *bufio.Reader, u User) {
 		if n == 0 {
 			continue
 		}
-		// Sahte kaynak adresi engelle: istemci yalnızca kendi IP'siyle gönderebilir.
-		if src, ok := ipv4Src(buf[:n]); !ok || src != ip {
+		// Sahte kaynak adresi engelle: istemci yalnızca kendi IP'siyle (veya
+		// paylaştığı yerel ağdaki adreslerle) gönderebilir.
+		if src, ok := ipv4Src(buf[:n]); !ok || !s.srcOK(src, ip) {
 			continue
 		}
 		if !s.aclAllow(buf[:n], ip) {

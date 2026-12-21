@@ -39,7 +39,8 @@ type MeshPeer struct {
 	IP        string   `json:"ip"`
 	Key       string   `json:"key"` // base64 X25519 açık anahtar
 	Endpoints []string `json:"endpoints"`
-	Exit      bool     `json:"exit,omitempty"` // internet çıkış noktası olarak kullanılabilir
+	Exit      bool     `json:"exit,omitempty"`   // internet çıkış noktası olarak kullanılabilir
+	Routes    []string `json:"routes,omitempty"` // paylaştığı yerel ağlar (alt ağ yönlendirici)
 }
 
 type meshMsg struct {
@@ -55,7 +56,8 @@ type meshMsg struct {
 }
 
 type meshNode struct {
-	peer    bool // diğer cihazlarla doğrudan bağlantıya katılıyor (mesh açık)
+	routes  []netip.Prefix // paylaştığı yerel ağlar
+	peer    bool           // diğer cihazlarla doğrudan bağlantıya katılıyor (mesh açık)
 	exit    bool
 	name    string
 	ip      netip.Addr
@@ -148,12 +150,55 @@ func (m *meshCoord) peersFor(self *meshNode) []MeshPeer {
 			continue
 		}
 		// Yalnızca aralarında izin olan cihazlar birbirini görür.
-		if !acl.reachable(self.ip, n.ip) && !(n.exit && acl.allowed(self.ip, netip.MustParseAddr("8.8.8.8"), 0)) {
+		ok := acl.reachable(self.ip, n.ip) || (n.exit && acl.allowed(self.ip, netip.MustParseAddr("8.8.8.8"), 0))
+		for _, r := range n.routes {
+			ok = ok || acl.allowed(self.ip, r.Addr().Next(), 0)
+		}
+		if !ok {
 			continue
 		}
-		out = append(out, MeshPeer{Name: n.name, IP: n.ip.String(), Key: n.pub, Endpoints: n.endpoints(), Exit: n.exit})
+		var rs []string
+		for _, r := range n.routes {
+			rs = append(rs, r.String())
+		}
+		out = append(out, MeshPeer{Name: n.name, IP: n.ip.String(), Key: n.pub, Endpoints: n.endpoints(), Exit: n.exit, Routes: rs})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// parseRoutes: cihazın paylaştığı ağları doğrular (VPN ağıyla çakışan,
+// çok geniş veya varsayılan rota olanlar reddedilir).
+func (m *meshCoord) parseRoutes(s string) []netip.Prefix {
+	vpn := netip.MustParsePrefix(m.srv.store.Get().Subnet).Masked()
+	var out []netip.Prefix
+	for _, f := range strings.Split(s, ",") {
+		p, err := netip.ParsePrefix(strings.TrimSpace(f))
+		if err != nil || !p.Addr().Is4() || p.Bits() < 8 || p.Overlaps(vpn) || len(out) >= 16 {
+			continue
+		}
+		out = append(out, p.Masked())
+	}
+	return out
+}
+
+// Routes: paylaşılan ağ -> sahibi cihazın tünel IP'si (ilk gelen kazanır).
+func (m *meshCoord) Routes() map[netip.Prefix]netip.Addr {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[netip.Prefix]netip.Addr{}
+	names := make([]string, 0, len(m.nodes))
+	for n := range m.nodes {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		for _, p := range m.nodes[n].routes {
+			if _, ok := out[p]; !ok {
+				out[p] = m.nodes[n].ip
+			}
+		}
+	}
 	return out
 }
 
@@ -185,6 +230,7 @@ func (m *meshCoord) handleControl(c net.Conn, req *http.Request, u User) {
 		local: parseEndpoints(req.Header.Get("X-Mesh-Endpoints")), seen: time.Now(),
 		exit:   req.Header.Get("X-Mesh-Exit") == "1",
 		peer:   req.Header.Get("X-Mesh-Peer") != "0",
+		routes: m.parseRoutes(req.Header.Get("X-Mesh-Routes")),
 		notify: make(chan struct{}, 1), conn: c}
 	rand.Read(n.id[:])
 	rand.Read(n.pingKey[:])
@@ -200,6 +246,9 @@ func (m *meshCoord) handleControl(c net.Conn, req *http.Request, u User) {
 	m.byPub[n.pub] = n
 	m.broadcastLocked()
 	m.mu.Unlock()
+	if len(n.routes) > 0 {
+		go m.srv.routesChanged()
+	}
 	m.srv.logf("mesh: %s katıldı / joined (%s)", u.Name, ip)
 
 	defer func() {
@@ -211,6 +260,9 @@ func (m *meshCoord) handleControl(c net.Conn, req *http.Request, u User) {
 			m.broadcastLocked()
 		}
 		m.mu.Unlock()
+		if len(n.routes) > 0 {
+			go m.srv.routesChanged()
+		}
 		m.srv.logf("mesh: %s ayrıldı / left", u.Name)
 	}()
 

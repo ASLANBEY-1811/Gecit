@@ -29,14 +29,16 @@ type ProfileStore struct {
 }
 
 type ProfileInfo struct {
-	Name       string `json:"name"`
-	Server     string `json:"server"`
-	FullTunnel bool   `json:"full_tunnel"`
-	Mesh       bool   `json:"mesh"`
-	SetDNS     bool   `json:"set_dns"`
-	BlockIPv6  bool   `json:"block_ipv6"`
-	OfferExit  bool   `json:"offer_exit"`
-	ExitNode   string `json:"exit_node"`
+	Name       string   `json:"name"`
+	Server     string   `json:"server"`
+	FullTunnel bool     `json:"full_tunnel"`
+	Mesh       bool     `json:"mesh"`
+	SetDNS     bool     `json:"set_dns"`
+	BlockIPv6  bool     `json:"block_ipv6"`
+	OfferExit  bool     `json:"offer_exit"`
+	ExitNode   string   `json:"exit_node"`
+	UDP        bool     `json:"udp"`
+	ShareLAN   []string `json:"share_lan"`
 }
 
 func newProfileStore(dir string) (*ProfileStore, error) {
@@ -64,7 +66,7 @@ func (s *ProfileStore) List() []ProfileInfo {
 			continue
 		}
 		name := strings.TrimSuffix(filepath.Base(f), ".json")
-		out = append(out, ProfileInfo{name, c.Server, c.FullTunnel, c.Mesh, c.SetDNS, c.BlockIPv6, c.OfferExit, c.ExitNode})
+		out = append(out, ProfileInfo{name, c.Server, c.FullTunnel, c.Mesh, c.SetDNS, c.BlockIPv6, c.OfferExit, c.ExitNode, !c.NoUDP, c.ShareLAN})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

@@ -107,6 +107,26 @@ type EngineStatus struct {
 // meshDefaultPort: Tailscale gibi sabit varsayılan port (modem eşlemesi kalıcı olsun).
 const meshDefaultPort = 41641
 
+// localPrefixes: bu cihazın doğrudan bağlı ağları (VPN arayüzü hariç).
+func localPrefixes(skipIf string) []netip.Prefix {
+	var out []netip.Prefix
+	ifs, _ := net.Interfaces()
+	for _, i := range ifs {
+		if i.Name == skipIf || i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, _ := i.Addrs()
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok {
+				if p, err := netip.ParsePrefix(n.String()); err == nil && p.Addr().Is4() {
+					out = append(out, p.Masked())
+				}
+			}
+		}
+	}
+	return out
+}
+
 // localIPFor: hedefe giderken kullanılacak yerel IP (paket göndermeden).
 func localIPFor(dst netip.Addr) netip.Addr {
 	c, err := net.Dial("udp4", net.JoinHostPort(dst.String(), "9"))
@@ -366,6 +386,57 @@ func (e *Engine) startMesh(cfg *ClientConfig, info *tunnelInfo, server netip.Add
 			}
 		}
 	}
+	// Yerel ağ paylaşımı (alt ağ yönlendirici)
+	if len(cfg.ShareLAN) > 0 && cfg.Mesh {
+		var lans []netip.Prefix
+		for _, s := range cfg.ShareLAN {
+			if p, err := netip.ParsePrefix(strings.TrimSpace(s)); err == nil && p.Addr().Is4() && !p.Overlaps(info.Addr.Masked()) {
+				lans = append(lans, p.Masked())
+			}
+		}
+		if td, ok := dev.(TunDev); ok && len(lans) > 0 {
+			if undo, err := platShareLAN(td, info.Addr.Masked(), lans); err != nil {
+				log.Printf("uyarı: yerel ağ paylaşılamadı / LAN sharing failed: %v", err)
+			} else {
+				m.myRoutes = lans
+				cl.add(undo)
+				log.Printf("yerel ağ paylaşılıyor / sharing LAN: %v", lans)
+			}
+		}
+	}
+	// Diğer cihazların paylaştığı ağlar için rota kur (yerel ağlarla çakışanlar hariç).
+	if !cfg.NoLANs {
+		if td, ok := dev.(TunDev); ok {
+			var rmu sync.Mutex
+			installed := map[netip.Prefix]bool{}
+			m.onRoutes = func(all []netip.Prefix) {
+				rmu.Lock()
+				defer rmu.Unlock()
+				local := localPrefixes(td.Name())
+				for _, p := range all {
+					if installed[p] {
+						continue
+					}
+					clash := false
+					for _, l := range local {
+						if l.Overlaps(p) {
+							clash = true
+						}
+					}
+					if clash {
+						log.Printf("uyarı: %s yerel ağınızla çakışıyor, kullanılmıyor / overlaps your LAN, skipped", p)
+						continue
+					}
+					if err := platAddRoute(td, p, info.Gateway); err != nil {
+						log.Printf("uyarı: rota / route %s: %v", p, err)
+						continue
+					}
+					installed[p] = true
+					log.Printf("paylaşılan ağ / shared LAN: %s", p)
+				}
+			}
+		}
+	}
 	if cfg.ExitNode != "" && cfg.FullTunnel {
 		m.SetExit(cfg.ExitNode)
 		log.Printf("internet çıkışı / exit node: %s", cfg.ExitNode)
@@ -390,11 +461,11 @@ func (e *Engine) startMesh(cfg *ClientConfig, info *tunnelInfo, server netip.Add
 				pctx, pstop := context.WithCancel(context.Background())
 				done := make(chan struct{})
 				go func() { pm.run(pctx, m.setMapped); close(done) }()
-				cl.add(func() { // kapanışta modemdeki eşlemeyi kaldır (en çok 3 sn bekle)
+				cl.add(func() { // kapanışta modemdeki eşlemeyi kaldır (kapanışı en çok 1 sn geciktir)
 					pstop()
 					select {
 					case <-done:
-					case <-time.After(3 * time.Second):
+					case <-time.After(time.Second):
 					}
 				})
 			}

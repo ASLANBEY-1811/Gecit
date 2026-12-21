@@ -36,8 +36,9 @@ const (
 var errMeshDisabled = errors.New("mesh disabled")
 
 type meshPeer struct {
-	isServer  bool // VPN sunucusu (UDP hızlı yol)
-	canExit   bool // eş kendini çıkış noktası olarak sunuyor
+	routes    []netip.Prefix // eşin paylaştığı yerel ağlar
+	isServer  bool           // VPN sunucusu (UDP hızlı yol)
+	canExit   bool           // eş kendini çıkış noktası olarak sunuyor
 	name      string
 	ip        netip.Addr
 	pub       []byte
@@ -59,6 +60,16 @@ type meshPeer struct {
 	rx, tx        atomic.Uint64
 }
 
+// ownsRoute: adres, eşin paylaştığı ağlardan birinde mi (yerel ağdan dönen cevaplar).
+func (p *meshPeer) ownsRoute(ip netip.Addr) bool {
+	for _, r := range p.routes {
+		if r.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *meshPeer) directLocked(now time.Time) bool {
 	return p.cur != nil && p.endpoint.IsValid() && now.Sub(p.lastRx) < meshDeadAfter && !p.cur.expired(now)
 }
@@ -76,11 +87,15 @@ type Mesh struct {
 	selfIP netip.Addr
 	subnet netip.Prefix // mesh/VPN iç ağı
 
-	advertiseExit atomic.Bool                    // bu cihaz çıkış noktası (yalnızca Linux)
-	exitName      atomic.Pointer[string]         // kullanılacak çıkış noktasının adı
-	exitPeer      atomic.Pointer[meshPeer]       // çözülmüş çıkış eşi
-	serverPeer    atomic.Pointer[meshPeer]       // sunucu (UDP hızlı yol)
-	flt           filter                         // sunucudan gelen erişim kuralları (P2P gelen trafik için)
+	advertiseExit atomic.Bool              // bu cihaz çıkış noktası (yalnızca Linux)
+	exitName      atomic.Pointer[string]   // kullanılacak çıkış noktasının adı
+	exitPeer      atomic.Pointer[meshPeer] // çözülmüş çıkış eşi
+	serverPeer    atomic.Pointer[meshPeer] // sunucu (UDP hızlı yol)
+	flt           filter                   // sunucudan gelen erişim kuralları (P2P gelen trafik için)
+	myRoutes      []netip.Prefix           // bu cihazın paylaştığı yerel ağlar (alt ağ yönlendirici)
+	onRoutes      func([]netip.Prefix)     // eşlerin paylaştığı ağlar değişince (rotaları kurmak için)
+	lastRoutes    string
+	tunnelNets    atomic.Pointer[[]netip.Prefix] // tünel üzerinden giden ağlar (P2P adresi olamaz: döngü)
 	mapped        atomic.Pointer[netip.AddrPort] // modemde açılan dış adres (UPnP/NAT-PMP/PCP)
 	mapMethod     atomic.Pointer[string]
 	ctrlConn      atomic.Pointer[net.Conn] // geçerli kontrol bağlantısı (adres değişince yenilemek için)
@@ -180,7 +195,7 @@ func (m *Mesh) localEndpoints() []netip.AddrPort {
 			continue
 		}
 		ip = ip.Unmap()
-		if !ip.Is4() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip == m.selfIP {
+		if !ip.Is4() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip == m.selfIP || m.subnet.Contains(ip) {
 			continue
 		}
 		out = append(out, netip.AddrPortFrom(ip, port))
@@ -259,8 +274,8 @@ func (m *Mesh) controlOnce(dial func(ctx context.Context) (net.Conn, error), tok
 		es[i] = e.String()
 	}
 	c.SetDeadline(time.Now().Add(handshakeTimeout))
-	fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAuthorization: Bearer %s\r\nX-Mesh-Key: %s\r\nX-Mesh-Endpoints: %s\r\nX-Mesh-Exit: %s\r\nX-Mesh-Peer: %s\r\n\r\n",
-		meshPath, host, token, base64.StdEncoding.EncodeToString(m.pub), joinComma(es), map[bool]string{true: "1", false: "0"}[m.advertiseExit.Load()], map[bool]string{true: "1", false: "0"}[m.peerMode])
+	fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAuthorization: Bearer %s\r\nX-Mesh-Key: %s\r\nX-Mesh-Endpoints: %s\r\nX-Mesh-Exit: %s\r\nX-Mesh-Peer: %s\r\nX-Mesh-Routes: %s\r\n\r\n",
+		meshPath, host, token, base64.StdEncoding.EncodeToString(m.pub), joinComma(es), map[bool]string{true: "1", false: "0"}[m.advertiseExit.Load()], map[bool]string{true: "1", false: "0"}[m.peerMode], joinPrefixes(m.myRoutes))
 	br := bufio.NewReader(c)
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
@@ -318,6 +333,14 @@ func (m *Mesh) controlOnce(dial func(ctx context.Context) (net.Conn, error), tok
 	}
 }
 
+func joinPrefixes(ps []netip.Prefix) string {
+	s := make([]string, len(ps))
+	for i, p := range ps {
+		s[i] = p.String()
+	}
+	return joinComma(s)
+}
+
 func joinComma(s []string) string {
 	var b bytes.Buffer
 	for i, x := range s {
@@ -335,6 +358,28 @@ func (m *Mesh) setPeers(list []MeshPeer) {
 	if !m.peerMode {
 		list = nil
 	}
+	// Eşlerin paylaştığı ağlardan bu cihazın fiziksel olarak bağlı olmadıkları
+	// tünelden gider (motor onlar için rota kurar).
+	local := localPrefixes("")
+	var tn []netip.Prefix
+	for _, mp := range list {
+		for _, r := range mp.Routes {
+			p, err := netip.ParsePrefix(r)
+			if err != nil {
+				continue
+			}
+			isLocal := false
+			for _, l := range local {
+				if l.Overlaps(p) && !m.subnet.Overlaps(l) {
+					isLocal = true
+				}
+			}
+			if !isLocal {
+				tn = append(tn, p.Masked())
+			}
+		}
+	}
+	m.tunnelNets.Store(&tn)
 	seen := map[netip.Addr]bool{}
 	for _, mp := range list {
 		ip, err := netip.ParseAddr(mp.IP)
@@ -350,7 +395,7 @@ func (m *Mesh) setPeers(list []MeshPeer) {
 		}
 		var cands []netip.AddrPort
 		for _, e := range mp.Endpoints {
-			if ap, err := netip.ParseAddrPort(e); err == nil {
+			if ap, err := netip.ParseAddrPort(e); err == nil && !m.viaTunnel(ap.Addr()) {
 				cands = append(cands, ap)
 			}
 		}
@@ -366,6 +411,12 @@ func (m *Mesh) setPeers(list []MeshPeer) {
 			m.byKey[string(pub)] = p
 		}
 		p.canExit = mp.Exit
+		p.routes = p.routes[:0]
+		for _, r := range mp.Routes {
+			if pfx, err := netip.ParsePrefix(r); err == nil && pfx.Addr().Is4() && !pfx.Overlaps(m.subnet) {
+				p.routes = append(p.routes, pfx.Masked())
+			}
+		}
 		p.mu.Lock()
 		p.name = mp.Name
 		p.candidates = cands
@@ -378,6 +429,18 @@ func (m *Mesh) setPeers(list []MeshPeer) {
 		}
 	}
 	m.resolveExitLocked()
+	// Eşlerin paylaştığı ağlar değiştiyse bildir (motor rotaları kurar).
+	var all []netip.Prefix
+	for _, p := range m.peers {
+		all = append(all, p.routes...)
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].String() < all[j].String() })
+	if key := joinPrefixes(all); key != m.lastRoutes {
+		m.lastRoutes = key
+		if m.onRoutes != nil {
+			go m.onRoutes(all)
+		}
+	}
 }
 
 // SetExit, internete hangi eş üzerinden çıkılacağını ayarlar ("" = sunucu).
@@ -488,6 +551,9 @@ func (m *Mesh) recvLoop() {
 }
 
 func (m *Mesh) handlePacket(pkt []byte, src netip.AddrPort, now time.Time) {
+	if m.viaTunnel(src.Addr()) {
+		return // tünelin içinden gelen P2P paketi: döngü olur, yok say
+	}
 	switch pkt[0] {
 	case msgData:
 		m.handleData(pkt, src, now)
@@ -657,12 +723,12 @@ func (m *Mesh) handleData(pkt []byte, src netip.AddrPort, now time.Time) {
 	// Eş yalnızca kendi IP'siyle gönderebilir; seçili çıkış noktası ise internetten
 	// dönen cevapları (genel IP kaynaklı) da iletebilir.
 	// Sunucu her kaynaktan iletebilir (internet, diğer cihazlar).
-	if s, ok := ipv4Src(plain); !ok || (!p.isServer && s != p.ip && !(p == m.exitPeer.Load() && publicDst(s))) {
+	if s, ok := ipv4Src(plain); !ok || (!p.isServer && s != p.ip && !(p == m.exitPeer.Load() && publicDst(s)) && !p.ownsRoute(s)) {
 		return
 	}
 	// Hedef bu cihaz olmalı; ya da bu cihaz çıkış noktasıysa genel internet.
 	// (Eşlerin bu cihazın yerel ağına sızması engellenir.)
-	if d, _ := ipv4Dst(plain); d != m.selfIP && (p.isServer || !(m.advertiseExit.Load() && publicDst(d))) {
+	if d, _ := ipv4Dst(plain); d != m.selfIP && !m.inMyRoutes(d) && (p.isServer || !(m.advertiseExit.Load() && publicDst(d))) {
 		return
 	}
 	// Erişim kuralları: P2P gelen trafik burada denetlenir (sunucu üzerinden
@@ -702,13 +768,22 @@ func (m *Mesh) TrySend(pkt []byte) bool {
 	if p != nil && m.sendTo(p, pkt, now) {
 		return true
 	}
-	// 2) İnternet hedefi ve seçili çıkış noktası doğrudan bağlı mı?
+	// 2) Hedef, bir eşin paylaştığı yerel ağda mı? (alt ağ yönlendirici)
+	if p == nil {
+		if ow := m.routeOwner(dst); ow != nil {
+			if m.sendTo(ow, pkt, now) {
+				return true
+			}
+			p = ow // doğrudan yoksa sunucu üzerinden (sunucu sahibini bilir)
+		}
+	}
+	// 3) İnternet hedefi ve seçili çıkış noktası doğrudan bağlı mı?
 	if p == nil && !m.subnet.Contains(dst) && publicDst(dst) {
 		if ex := m.exitPeer.Load(); ex != nil && m.sendTo(ex, pkt, now) {
 			return true
 		}
 	}
-	// 3) Geri kalan her şey: sunucuya UDP hızlı yoldan (açıksa).
+	// 4) Geri kalan her şey: sunucuya UDP hızlı yoldan (açıksa).
 	if sp := m.serverPeer.Load(); sp != nil && sp != p && m.sendTo(sp, pkt, now) {
 		return true
 	}
@@ -739,6 +814,47 @@ func (m *Mesh) sendTo(p *meshPeer, pkt []byte, now time.Time) bool {
 	}
 	p.tx.Add(uint64(len(pkt)))
 	return true
+}
+
+// routeOwner: hedefi içeren en uzun önekli paylaşılan ağın sahibi eş.
+func (m *Mesh) routeOwner(dst netip.Addr) *meshPeer {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var best *meshPeer
+	bits := -1
+	for _, p := range m.peers {
+		for _, r := range p.routes {
+			if r.Contains(dst) && r.Bits() > bits {
+				best, bits = p, r.Bits()
+			}
+		}
+	}
+	return best
+}
+
+// viaTunnel: adres tünelin içinden mi gider? Öyleyse P2P adresi olarak
+// kullanılamaz (paketler kendi tünelimize girer: yönlendirme döngüsü).
+func (m *Mesh) viaTunnel(a netip.Addr) bool {
+	if m.subnet.Contains(a) {
+		return true
+	}
+	if nets := m.tunnelNets.Load(); nets != nil {
+		for _, p := range *nets {
+			if p.Contains(a) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m *Mesh) inMyRoutes(ip netip.Addr) bool {
+	for _, r := range m.myRoutes {
+		if r.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // setServerPeer: sunucuyu UDP hızlı yol için özel bir eş olarak ekler.
@@ -883,6 +999,7 @@ func dedupAP(in []netip.AddrPort) []netip.AddrPort {
 // ---- durum ----
 
 type PeerStatus struct {
+	Routes        []string  `json:"routes,omitempty"`
 	CanExit       bool      `json:"can_exit"`
 	Name          string    `json:"name"`
 	IP            string    `json:"ip"`
@@ -911,7 +1028,11 @@ func (m *Mesh) Status() (online bool, public string, peers []PeerStatus) {
 	peers = []PeerStatus{}
 	for _, p := range list {
 		p.mu.Lock()
-		ps := PeerStatus{CanExit: p.canExit, Name: p.name, IP: p.ip.String(), Direct: p.directLocked(now), LastHandshake: p.lastHandshake,
+		var rs []string
+		for _, r := range p.routes {
+			rs = append(rs, r.String())
+		}
+		ps := PeerStatus{Routes: rs, CanExit: p.canExit, Name: p.name, IP: p.ip.String(), Direct: p.directLocked(now), LastHandshake: p.lastHandshake,
 			RX: p.rx.Load(), TX: p.tx.Load()}
 		if ps.Direct {
 			ps.Endpoint = p.endpoint.String()

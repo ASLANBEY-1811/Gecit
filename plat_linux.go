@@ -158,3 +158,30 @@ func platGateway() (netip.Addr, error) {
 	}
 	return gw, err
 }
+
+// platShareLAN: bu cihazı alt ağ yönlendirici yapar (VPN'den gelenler yerel ağa
+// NAT ile çıkar). Geri alma işlevi döner.
+func platShareLAN(dev TunDev, vpn netip.Prefix, lans []netip.Prefix) (func(), error) {
+	if _, err := exec.LookPath("iptables"); err != nil {
+		return nil, errors.New("yerel ağ paylaşımı için iptables gerekli")
+	}
+	cl := &cleanup{}
+	old := sysctlSet("/proc/sys/net/ipv4/ip_forward", "1")
+	cl.add(func() { sysctlSet("/proc/sys/net/ipv4/ip_forward", old) })
+	for _, l := range lans {
+		rules := [][]string{
+			{"nat", "POSTROUTING", "-s", vpn.String(), "-d", l.String(), "-j", "MASQUERADE"},
+			{"filter", "FORWARD", "-i", dev.Name(), "-d", l.String(), "-j", "ACCEPT"},
+			{"filter", "FORWARD", "-s", l.String(), "-o", dev.Name(), "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"},
+		}
+		for _, r := range rules {
+			undo, err := iptRule(r[0], r[1:]...)
+			if err != nil {
+				cl.run()
+				return nil, err
+			}
+			cl.add(undo)
+		}
+	}
+	return cl.run, nil
+}

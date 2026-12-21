@@ -360,11 +360,37 @@ func (p *portMapper) Release() {
 
 // run: eşlemeyi kurar, süresi yarılandıkça yeniler; ctx bitince kaldırır.
 func (p *portMapper) run(ctx context.Context, onChange func(netip.AddrPort, string)) {
-	defer p.Release()
+	defer func() {
+		p.mu.Lock()
+		has := p.current != nil
+		p.mu.Unlock()
+		if has {
+			p.Release()
+		}
+	}()
 	retry := 30 * time.Second
 	var last netip.AddrPort
 	for {
-		m, err := p.Map()
+		// Eşleme denemesi ayrı yürür: kapanış, süren bir denemeyi beklemesin.
+		type res struct {
+			m   *portMapping
+			err error
+		}
+		ch := make(chan res, 1)
+		go func() { m, err := p.Map(); ch <- res{m, err} }()
+		var m *portMapping
+		var err error
+		select {
+		case <-ctx.Done():
+			go func() { // geç gelen başarılı eşlemeyi de kaldır
+				if r := <-ch; r.err == nil {
+					p.Release()
+				}
+			}()
+			return
+		case r := <-ch:
+			m, err = r.m, r.err
+		}
 		wait := retry
 		if err == nil {
 			if m.External != last {

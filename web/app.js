@@ -212,6 +212,10 @@
       $("quality-text").textContent = t("q_" + q.dataset.q) + " · " + (st.rtt_ms < 1 ? "<1" : Math.round(st.rtt_ms)) + " " + t("ms");
     }
     $("s-name").textContent = on && st.dns_name ? st.dns_name : "";
+    const tb = $("transport");
+    tb.hidden = !on;
+    tb.className = "badge " + (st.udp ? "direct" : "relay");
+    tb.textContent = st.udp ? t("via_udp") : t("via_tls");
     $("s-ip").textContent = on ? st.ip : "—";
     $("s-dur").textContent = on ? dur((Date.now() - Date.parse(st.since)) / 1000) : "—";
     $("s-rx").textContent = on ? bytes(st.rx) : "—";
@@ -230,7 +234,8 @@
     if (!st.mesh) {
       $("mesh-self").textContent = prof && !prof.mesh ? t("mesh_off_profile") : t("offline_mesh");
     } else {
-      $("mesh-self").textContent = (st.dns_name ? t("this_device") + st.dns_name : "") + (st.mesh.public ? "  ·  " + t("public_ep") + st.mesh.public : "");
+      $("mesh-self").textContent = (st.dns_name ? t("this_device") + st.dns_name : "") + (st.mesh.public ? "  ·  " + t("public_ep") + st.mesh.public : "") +
+        (st.mesh.port_map ? "  ·  " + t("port_map") + st.mesh.port_map : "");
       if (!st.mesh.peers.length) peers.appendChild(el("li", "empty", t("no_peers")));
       st.mesh.peers.forEach((p) => {
         const li = el("li", st.mesh.exit === p.name ? "is-exit" : "");
@@ -253,6 +258,7 @@
         if (p.direct && p.rtt_ms) meta.push((p.rtt_ms < 1 ? "<1" : Math.round(p.rtt_ms)) + " " + t("ms") + " " + t("rtt"));
         if (p.direct) meta.push("↓ " + bytes(p.rx) + "  ↑ " + bytes(p.tx));
         if (meta.length) li.appendChild(el("div", "meta", meta.join("  ·  ")));
+        if (p.routes && p.routes.length) li.appendChild(el("div", "meta", t("shared_lan") + p.routes.join(", ")));
         if (p.can_exit) {
           const using = st.mesh.exit === p.name;
           const b = el("button", "btn small " + (using ? "" : "primary"), using ? t("stop_exit") : t("use_exit"));
@@ -285,7 +291,7 @@
         acts.appendChild(delb); li.appendChild(acts);
         li.appendChild(el("span", "meta", p.server));
         const opts = el("div", "opts");
-        [["full_tunnel", "full_tunnel"], ["mesh", "mesh_opt"], ["set_dns", "dns_opt"], ["block_ipv6", "ipv6_opt"], ["offer_exit", "offer_exit_opt"]].forEach(([k, lk]) => {
+        [["full_tunnel", "full_tunnel"], ["mesh", "mesh_opt"], ["udp", "udp_opt"], ["set_dns", "dns_opt"], ["block_ipv6", "ipv6_opt"], ["offer_exit", "offer_exit_opt"]].forEach(([k, lk]) => {
           const lab = el("label", "chk"), cb = el("input");
           cb.type = "checkbox"; cb.checked = !!p[k];
           cb.onchange = () => api("profile/update", { name: p.name, [k]: cb.checked })
@@ -294,6 +300,14 @@
           opts.appendChild(lab);
         });
         li.appendChild(opts);
+        // Yerel ağ paylaşımı (alt ağ yönlendirici)
+        const lr = el("div", "lan-row");
+        const lab = el("span", "", t("share_lan_opt"));
+        const inp = el("input"); inp.placeholder = t("share_lan_ph"); inp.value = (p.share_lan || []).join(", ");
+        const sv = el("button", "btn small", t("save_lan")); sv.type = "button";
+        sv.onclick = () => api("profile/update", { name: p.name, share_lan: inp.value }).then(() => { toast(t("saved") + ". " + t("reconnect_hint")); refresh(); }, fail);
+        lr.append(lab, inp, sv);
+        li.appendChild(lr);
         list.appendChild(li);
       });
       if (!d.profiles.length) list.appendChild(el("li", "empty", t("no_profiles")));
@@ -356,6 +370,7 @@
       const st = el("td"), b = u.disabled ? ["off", t("disabled")] : u.online ? ["on", t("online")] : ["off", t("offline")];
       st.appendChild(el("span", "badge " + b[0], b[1]));
       if (u.mesh) { st.appendChild(document.createTextNode(" ")); st.appendChild(el("span", "badge direct", "Mesh")); }
+      if (traffic[u.name] && traffic[u.name].udp) { st.appendChild(document.createTextNode(" ")); st.appendChild(el("span", "badge on", "UDP")); }
       tr.appendChild(st);
       const s = traffic[u.name];
       tr.appendChild(el("td", "", s ? "↓ " + bytes(s.tx) + "  ↑ " + bytes(s.rx) : "—"));

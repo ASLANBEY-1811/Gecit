@@ -1,6 +1,8 @@
 // Geçit arayüz metinleri / UI strings
 window.I18N = {
   tr: {
+    udp_opt: "UDP hızlı yol (kapalıysa yalnızca HTTPS görünümlü TLS)", share_lan_opt: "Yerel ağımı paylaş (Linux)", share_lan_ph: "192.168.1.0/24",
+    via_udp: "UDP hızlı yol", via_tls: "TLS (HTTPS görünümlü)", shared_lan: "Paylaştığı ağ: ", port_map: "Modemde açılan port: ", save_lan: "Kaydet",
     access: "Erişim", acl_lede: "Hangi cihazın neye erişebileceğini belirleyin. Kurallar açıkken izin verilmeyen her şey engellenir. Cevap trafiği kendiliğinden geçer.",
     acl_on: "Erişim kurallarını kullan", acl_tpl: "Hazır şablon:", tpl_home: "Herkes her yere", tpl_guest: "Misafir yalnızca internete",
     acl_groups: "Gruplar (her satıra bir grup: ad: üye, üye)", acl_from: "Kimden", acl_to: "Nereye", acl_add: "Kural ekle", acl_save: "Kuralları kaydet",
@@ -53,6 +55,8 @@ window.I18N = {
     lost: "Panel ile bağlantı kesildi. Geçit çalışıyor mu?", err_generic: "İşlem başarısız: "
   },
   en: {
+    udp_opt: "UDP fast path (off = HTTPS-looking TLS only)", share_lan_opt: "Share my local network (Linux)", share_lan_ph: "192.168.1.0/24",
+    via_udp: "UDP fast path", via_tls: "TLS (HTTPS-looking)", shared_lan: "Shares network: ", port_map: "Router port: ", save_lan: "Save",
     access: "Access", acl_lede: "Decide which device can reach what. With rules on, anything not allowed is blocked. Reply traffic passes automatically.",
     acl_on: "Use access rules", acl_tpl: "Template:", tpl_home: "Everyone everywhere", tpl_guest: "Guests: internet only",
     acl_groups: "Groups (one per line: name: member, member)", acl_from: "From", acl_to: "To", acl_add: "Add rule", acl_save: "Save rules",

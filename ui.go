@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -233,7 +234,28 @@ func (u *uiServer) api(w http.ResponseWriter, r *http.Request) {
 				if v, ok := boolean("offer_exit"); ok {
 					c.OfferExit = v
 				}
-				err = u.profiles.Save(name, c)
+				if v, ok := boolean("udp"); ok {
+					c.NoUDP = !v
+				}
+				if raw, ok := body["share_lan"].(string); ok {
+					var lans []string
+					for _, s := range strings.Split(raw, ",") {
+						s = strings.TrimSpace(s)
+						if s == "" {
+							continue
+						}
+						p, perr := netip.ParsePrefix(s)
+						if perr != nil || !p.Addr().Is4() {
+							err = fmt.Errorf("geçersiz ağ / invalid network %q (ör. 192.168.1.0/24)", s)
+							break
+						}
+						lans = append(lans, p.Masked().String())
+					}
+					c.ShareLAN = lans
+				}
+				if err == nil {
+					err = u.profiles.Save(name, c)
+				}
 			}
 			res = map[string]bool{"ok": err == nil}
 		case "exit":

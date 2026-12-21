@@ -160,8 +160,8 @@ func (v *udpVPN) handleData(pkt []byte, src netip.AddrPort, now time.Time) {
 	if len(plain) == 0 {
 		return // keepalive
 	}
-	if a, ok := ipv4Src(plain); !ok || a != s.ip {
-		return // istemci yalnızca kendi IP'siyle gönderebilir
+	if a, ok := ipv4Src(plain); !ok || !v.srv.srcOK(a, s.ip) {
+		return // istemci yalnızca kendi IP'siyle (veya paylaştığı ağdan) gönderebilir
 	}
 	if !v.srv.aclAllow(plain, s.ip) {
 		return

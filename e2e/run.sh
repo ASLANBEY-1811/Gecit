@@ -215,6 +215,53 @@ pkill -HUP -f "gecit server"; sleep 1.5
 r=$(tc gcla 10.8.0.3 9201); [ "$r" = "ok9201" ] && ok "kurallar kaldırılınca erişim serbest" || bad "ACL kaldırma: '$r'"
 pkill -INT -f "gecit connect"; sleep 1.5
 
+echo "== alt ağ yönlendirici: beta ev ağını (172.16.5.0/24) paylaşıyor"
+touch $NS/glan; unshare --net=$NS/glan true; nx glan $NT up lo
+nx gclb $NT veth bl ll $NS/glan; nx gclb $NT addr bl 172.16.5.1/24; nx gclb $NT up bl
+nx glan $NT addr ll 172.16.5.10/24; nx glan $NT up ll
+mkdir -p $W/lanwww && echo "lan-merhaba" > $W/lanwww/index.html
+(cd $W/lanwww && exec nsenter --net=$NS/glan python3 -m http.server 80 --bind 172.16.5.10 >/dev/null 2>&1) &
+python3 - "$W/srv/beta.json" "$W/srv/alfa.json" <<'P'
+import json,sys
+b=json.load(open(sys.argv[1])); b.update(full_tunnel=False, mesh=True, offer_exit=False, share_lan=["172.16.5.0/24"]); json.dump(b,open(sys.argv[1],"w"))
+a=json.load(open(sys.argv[2])); a.update(full_tunnel=True, mesh=True, exit_node=""); json.dump(a,open(sys.argv[2],"w"))
+P
+nsenter --net=$NS/gclb env GECIT_HOME=$W/b $BIN connect -config $W/srv/beta.json > $W/b7.log 2>&1 &
+sleep 1
+nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_DNS=file GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a7.log 2>&1 &
+for i in $(seq 1 40); do grep -q "beta ile doğrudan" $W/a7.log && grep -q "paylaşılan ağ" $W/a7.log && break; sleep 0.3; done
+grep -q "sharing LAN" $W/b7.log && ok "beta ev ağını paylaşıyor" || bad "paylaşım yok: $(grep -i lan $W/b7.log)"
+grep -q "paylaşılan ağ / shared LAN: 172.16.5.0/24" $W/a7.log && ok "alfa ev ağı rotasını kurdu" || bad "rota yok"
+r=$(nx gcla curl -s -m 5 http://172.16.5.10/); [ "$r" = "lan-merhaba" ] && ok "alfa -> beta'nın ev ağındaki cihaz (P2P)" || bad "ev ağına erişim: '$r'"
+pkill -INT -f "gecit connect"; sleep 1.5
+nx gsrv iptables -I FORWARD -p udp -s 192.168.100.0/24 -d 192.168.100.0/24 -j DROP
+nsenter --net=$NS/gclb env GECIT_HOME=$W/b $BIN connect -config $W/srv/beta.json > $W/b8.log 2>&1 &
+sleep 1
+nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_DNS=file GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a8.log 2>&1 &
+for i in $(seq 1 30); do grep -q "paylaşılan ağ" $W/a8.log && break; sleep 0.3; done
+sleep 2
+r=$(nx gcla curl -s -m 6 http://172.16.5.10/); [ "$r" = "lan-merhaba" ] && ok "P2P yokken ev ağına sunucu üzerinden erişim" || bad "sunucu üzerinden ev ağı: '$r'"
+nx gsrv iptables -D FORWARD -p udp -s 192.168.100.0/24 -d 192.168.100.0/24 -j DROP
+python3 - "$W/srv/server.json" <<'P'
+import json,sys
+c=json.load(open(sys.argv[1])); c["acl"]={"rules":[{"from":["alfa"],"to":["internet"]},{"from":["beta"],"to":["internet"]}]}; json.dump(c,open(sys.argv[1],"w"))
+P
+pkill -HUP -f "gecit server"; sleep 1.5
+r=$(nx gcla curl -s -m 4 http://172.16.5.10/); [ -z "$r" ] && ok "ACL: internet izni ev ağına erişim sayılmıyor" || bad "ACL ev ağını engellemedi: '$r'"
+python3 - "$W/srv/server.json" <<'P'
+import json,sys
+c=json.load(open(sys.argv[1])); c["acl"]["rules"][0]["to"].append("172.16.5.0/24:80"); json.dump(c,open(sys.argv[1],"w"))
+P
+pkill -HUP -f "gecit server"; sleep 1.5
+r=$(nx gcla curl -s -m 5 http://172.16.5.10/); [ "$r" = "lan-merhaba" ] && ok "ACL: 172.16.5.0/24:80 kuralıyla ev ağına izin" || bad "ACL ağ kuralı: '$r'"
+python3 - "$W/srv/server.json" <<'P'
+import json,sys
+c=json.load(open(sys.argv[1])); c.pop("acl",None); json.dump(c,open(sys.argv[1],"w"))
+P
+pkill -HUP -f "gecit server"; sleep 1
+pkill -INT -f "gecit connect"; sleep 1.5
+umount $NS/glan; rm -f $NS/glan
+
 echo "== güvenlik / security"
 # Yanlış token
 python3 - "$W/srv/alfa.json" "$W/bad.json" <<'P'

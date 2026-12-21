@@ -44,10 +44,11 @@ type portRange struct{ lo, hi uint16 }
 
 // aclTarget: derlenmiş hedef. IPs nil ise "tüm cihazlar".
 type aclTarget struct {
-	IPs      []netip.Addr `json:"ips,omitempty"`
-	Any      bool         `json:"any,omitempty"`
-	Internet bool         `json:"internet,omitempty"`
-	Ports    string       `json:"ports,omitempty"` // "" = tümü
+	IPs      []netip.Addr   `json:"ips,omitempty"`
+	Nets     []netip.Prefix `json:"nets,omitempty"` // ör. 192.168.1.0/24 (alt ağ yönlendiricileri)
+	Any      bool           `json:"any,omitempty"`
+	Internet bool           `json:"internet,omitempty"`
+	Ports    string         `json:"ports,omitempty"` // "" = tümü
 	ports    []portRange
 }
 
@@ -59,9 +60,28 @@ type aclRule struct {
 
 // ACL: IP düzeyinde derlenmiş kurallar (cihazlara da bu biçimde gönderilir).
 type ACL struct {
-	Rules  []aclRule    `json:"rules"`
-	Subnet netip.Prefix `json:"subnet"`
-	GW     netip.Addr   `json:"gw"`
+	Rules  []aclRule      `json:"rules"`
+	Subnet netip.Prefix   `json:"subnet"`
+	GW     netip.Addr     `json:"gw"`
+	Routes []netip.Prefix `json:"routes,omitempty"` // paylaşılan yerel ağlar ("internet" sayılmaz)
+}
+
+func (a *ACL) inRoutes(ip netip.Addr) bool {
+	for _, p := range a.Routes {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *aclTarget) netContains(ip netip.Addr) bool {
+	for _, p := range t.Nets {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func parsePorts(s string) ([]portRange, error) {
@@ -150,9 +170,20 @@ func compileACL(c *ACLConfig, users map[string]netip.Addr, subnet netip.Prefix, 
 			if ci <= 0 {
 				return nil, fmt.Errorf("kural %d: hedef %q 'ad:portlar' biçiminde olmalı (ör. nas:22 veya *:*)", i+1, t)
 			}
-			ips, any, err := resolve(t[:ci])
-			if err != nil {
-				return nil, fmt.Errorf("kural %d: %w", i+1, err)
+			var nets []netip.Prefix
+			var ips []netip.Addr
+			var any bool
+			if strings.Contains(t[:ci], "/") { // CIDR hedef: 192.168.1.0/24:80
+				pfx, err := netip.ParsePrefix(t[:ci])
+				if err != nil || !pfx.Addr().Is4() {
+					return nil, fmt.Errorf("kural %d: geçersiz ağ %q", i+1, t[:ci])
+				}
+				nets = []netip.Prefix{pfx.Masked()}
+			} else {
+				var err error
+				if ips, any, err = resolve(t[:ci]); err != nil {
+					return nil, fmt.Errorf("kural %d: %w", i+1, err)
+				}
 			}
 			pr, err := parsePorts(t[ci+1:])
 			if err != nil {
@@ -162,7 +193,7 @@ func compileACL(c *ACLConfig, users map[string]netip.Addr, subnet netip.Prefix, 
 			if ps == "*" {
 				ps = ""
 			}
-			rule.To = append(rule.To, aclTarget{IPs: ips, Any: any, Ports: ps, ports: pr})
+			rule.To = append(rule.To, aclTarget{IPs: ips, Nets: nets, Any: any, Ports: ps, ports: pr})
 		}
 		a.Rules = append(a.Rules, rule)
 	}
@@ -210,7 +241,7 @@ func (a *ACL) allowed(src, dst netip.Addr, port uint16) bool {
 	if a == nil {
 		return true
 	}
-	internet := !a.Subnet.Contains(dst)
+	internet := !a.Subnet.Contains(dst) && !a.inRoutes(dst)
 	if dst == a.GW && (port == 53 || port == 0) {
 		return true // MagicDNS ve ping her zaman serbest
 	}
@@ -227,7 +258,7 @@ func (a *ACL) allowed(src, dst netip.Addr, port uint16) bool {
 					return true
 				}
 			case t.Internet:
-			case t.Any && dst != a.GW, containsIP(t.IPs, dst):
+			case t.Any && dst != a.GW, containsIP(t.IPs, dst), t.netContains(dst):
 				if t.portOK(port) {
 					return true
 				}

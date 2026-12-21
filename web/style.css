@@ -246,3 +246,9 @@ textarea { font: .92rem/1.5 var(--mono); color: var(--ink); background: var(--su
 .acl-row input { font-family: var(--mono); font-size: .9rem; }
 #acl-editor .row { margin-top: .75rem; }
 @media (max-width: 720px) { .acl-head { display: none; } .acl-row { grid-template-columns: 1fr; padding-bottom: .75rem; border-bottom: 1px solid var(--line); } }
+
+.quality-row { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin-bottom: .9rem; }
+.quality-row .quality { margin-bottom: 0; }
+.lan-row { display: flex; gap: .5rem; align-items: center; grid-column: 1 / -1; max-width: 460px; }
+.lan-row input { font-family: var(--mono); font-size: .9rem; }
+.hint { color: var(--muted); font-size: .9rem; max-width: 80ch; }

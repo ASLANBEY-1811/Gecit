@@ -64,6 +64,8 @@ type ClientConfig struct {
 	ExitNode   string   `json:"exit_node,omitempty"`  // internete bu mesh cihazı üzerinden çık
 	OfferExit  bool     `json:"offer_exit,omitempty"` // bu cihazı çıkış noktası yap (yalnızca Linux)
 	NoUDP      bool     `json:"no_udp,omitempty"`     // UDP hızlı yolu kapat, yalnızca TLS (sıkı engellemeli ağlar)
+	ShareLAN   []string `json:"share_lan,omitempty"`  // paylaşılacak yerel ağlar, ör. 192.168.1.0/24 (yalnızca Linux)
+	NoLANs     bool     `json:"no_lans,omitempty"`    // diğer cihazların paylaştığı ağları kullanma
 	Routes     []string `json:"routes,omitempty"`     // full_tunnel=false ise yalnızca bunlar
 	SetDNS     bool     `json:"set_dns"`
 	BlockIPv6  bool     `json:"block_ipv6"` // IPv6 sızıntısını engelle
