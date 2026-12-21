@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -839,4 +840,164 @@ func TestACLMesh(t *testing.T) {
 	waitPkt(t, da.out, "cevap-22")
 	send(mb, tcpPacket("10.8.0.3", "10.8.0.2", 5555, 22, "beta-yeni"))
 	noPkt(t, da.out, "beta-yeni")
+}
+
+// Sahte modem: NAT-PMP / PCP sunucusu (127.0.0.1:5351).
+func fakePMP(t *testing.T, pcpOnly bool) (stop func(), released *atomic.Bool) {
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: pmpPort})
+	if err != nil {
+		t.Skip("5351 portu kullanılamıyor:", err)
+	}
+	released = &atomic.Bool{}
+	go func() {
+		buf := make([]byte, 1100)
+		for {
+			n, a, err := c.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			b := buf[:n]
+			switch {
+			case b[0] == 0 && !pcpOnly && n == 2 && b[1] == 0: // dış adres
+				r := make([]byte, 12)
+				r[1] = 128
+				copy(r[8:], []byte{203, 0, 113, 7})
+				c.WriteToUDP(r, a)
+			case b[0] == 0 && !pcpOnly && n == 12 && b[1] == 1: // UDP eşleme
+				r := make([]byte, 16)
+				r[1] = 129
+				copy(r[8:10], b[4:6])
+				binary.BigEndian.PutUint16(r[10:], 50000)
+				copy(r[12:16], b[8:12])
+				if binary.BigEndian.Uint32(b[8:12]) == 0 {
+					released.Store(true)
+				}
+				c.WriteToUDP(r, a)
+			case b[0] == 0 && pcpOnly: // sürüm desteklenmiyor
+				c.WriteToUDP([]byte{0, 128 + b[1], 0, 1}, a)
+			case b[0] == 2 && n == 60 && b[1] == 1: // PCP MAP
+				r := make([]byte, 60)
+				r[0], r[1] = 2, 0x81
+				copy(r[4:8], b[4:8])
+				copy(r[24:36], b[24:36])
+				r[36] = 17
+				copy(r[40:42], b[40:42])
+				binary.BigEndian.PutUint16(r[42:], 50001)
+				ext := netip.MustParseAddr("203.0.113.8").As16()
+				copy(r[44:], ext[:])
+				if binary.BigEndian.Uint32(b[4:8]) == 0 {
+					released.Store(true)
+				}
+				c.WriteToUDP(r, a)
+			}
+		}
+	}()
+	return func() { c.Close() }, released
+}
+
+func TestPortMapNATPMP(t *testing.T) {
+	stop, rel := fakePMP(t, false)
+	defer stop()
+	p := newPortMapper(netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.1"), 41641)
+	m, err := p.Map()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Method != "NAT-PMP" || m.External.String() != "203.0.113.7:50000" {
+		t.Fatalf("eşleme: %+v", m)
+	}
+	p.Release()
+	if !rel.Load() {
+		t.Fatal("eşleme kaldırılmadı")
+	}
+}
+
+func TestPortMapPCP(t *testing.T) {
+	stop, rel := fakePMP(t, true)
+	defer stop()
+	p := newPortMapper(netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.1"), 41641)
+	m, err := p.Map()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Method != "PCP" || m.External.String() != "203.0.113.8:50001" {
+		t.Fatalf("eşleme: %+v", m)
+	}
+	p.Release()
+	if !rel.Load() {
+		t.Fatal("PCP eşlemesi kaldırılmadı")
+	}
+}
+
+func TestPortMapUPnP(t *testing.T) {
+	var added, deleted atomic.Bool
+	var gotClient atomic.Value
+	mux := http.NewServeMux()
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	base := "http://" + ln.Addr().String()
+	mux.HandleFunc("/desc.xml", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<?xml version="1.0"?><root><device><deviceList><device><deviceList><device><serviceList><service>`+
+			`<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><controlURL>/ctl</controlURL>`+
+			`</service></serviceList></device></deviceList></device></deviceList></device></root>`)
+	})
+	mux.HandleFunc("/ctl", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.Contains(r.Header.Get("SOAPAction"), "GetExternalIPAddress"):
+			fmt.Fprint(w, `<s:Envelope><s:Body><u:R><NewExternalIPAddress>198.51.100.77</NewExternalIPAddress></u:R></s:Body></s:Envelope>`)
+		case strings.Contains(r.Header.Get("SOAPAction"), "AddPortMapping"):
+			gotClient.Store(xmlTag(b, "NewInternalClient"))
+			added.Store(true)
+			fmt.Fprint(w, `<ok/>`)
+		case strings.Contains(r.Header.Get("SOAPAction"), "DeletePortMapping"):
+			deleted.Store(true)
+			fmt.Fprint(w, `<ok/>`)
+		}
+	})
+	go http.Serve(ln, mux)
+	defer ln.Close()
+	// Sahte SSDP (çok noktaya yayın yerine tek hedefli)
+	ss, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	defer ss.Close()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, a, err := ss.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if strings.Contains(string(buf[:n]), "M-SEARCH") {
+				ss.WriteToUDP([]byte("HTTP/1.1 200 OK\r\nLOCATION: "+base+"/desc.xml\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n"), a)
+			}
+		}
+	}()
+	p := newPortMapper(netip.MustParseAddr("127.0.0.2"), netip.MustParseAddr("127.0.0.1"), 41641) // NAT-PMP yok
+	p.ssdpTo = ss.LocalAddr().String()
+	m, err := p.upnp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Method != "UPnP" || m.External.String() != "198.51.100.77:41641" || !added.Load() || gotClient.Load() != "127.0.0.1" {
+		t.Fatalf("UPnP: %+v added=%v client=%v", m, added.Load(), gotClient.Load())
+	}
+	p.current = m
+	p.Release()
+	if !deleted.Load() {
+		t.Fatal("UPnP eşlemesi kaldırılmadı")
+	}
+	// Güvenlik: başka bir adrese yönlendiren SSDP cevabı reddedilmeli
+	ss2, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	defer ss2.Close()
+	go func() {
+		buf := make([]byte, 2048)
+		_, a, err := ss2.ReadFromUDP(buf)
+		if err == nil {
+			ss2.WriteToUDP([]byte("HTTP/1.1 200 OK\r\nLOCATION: http://10.66.66.66/desc.xml\r\n\r\n"), a)
+		}
+	}()
+	p2 := newPortMapper(netip.MustParseAddr("127.0.0.2"), netip.MustParseAddr("127.0.0.1"), 41641)
+	p2.ssdpTo = ss2.LocalAddr().String()
+	if _, err := p2.upnp(); err == nil {
+		t.Fatal("başka adrese yönlendiren UPnP cevabı kabul edildi")
+	}
 }

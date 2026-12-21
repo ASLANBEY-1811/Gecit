@@ -360,3 +360,11 @@ func hiddenCmd(name string, args ...string) *exec.Cmd {
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
 	return c
 }
+
+func platGateway() (netip.Addr, error) {
+	gw, _, err := defaultRouteWin()
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	return netip.ParseAddr(gw)
+}

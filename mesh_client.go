@@ -76,11 +76,14 @@ type Mesh struct {
 	selfIP netip.Addr
 	subnet netip.Prefix // mesh/VPN iç ağı
 
-	advertiseExit atomic.Bool              // bu cihaz çıkış noktası (yalnızca Linux)
-	exitName      atomic.Pointer[string]   // kullanılacak çıkış noktasının adı
-	exitPeer      atomic.Pointer[meshPeer] // çözülmüş çıkış eşi
-	serverPeer    atomic.Pointer[meshPeer] // sunucu (UDP hızlı yol)
-	flt           filter                   // sunucudan gelen erişim kuralları (P2P gelen trafik için)
+	advertiseExit atomic.Bool                    // bu cihaz çıkış noktası (yalnızca Linux)
+	exitName      atomic.Pointer[string]         // kullanılacak çıkış noktasının adı
+	exitPeer      atomic.Pointer[meshPeer]       // çözülmüş çıkış eşi
+	serverPeer    atomic.Pointer[meshPeer]       // sunucu (UDP hızlı yol)
+	flt           filter                         // sunucudan gelen erişim kuralları (P2P gelen trafik için)
+	mapped        atomic.Pointer[netip.AddrPort] // modemde açılan dış adres (UPnP/NAT-PMP/PCP)
+	mapMethod     atomic.Pointer[string]
+	ctrlConn      atomic.Pointer[net.Conn] // geçerli kontrol bağlantısı (adres değişince yenilemek için)
 	noUDP         bool                     // UDP hızlı yolu kapat (yalnızca TLS)
 	peerMode      bool                     // diğer cihazlarla P2P (mesh açık)
 	server        netip.Addr
@@ -116,6 +119,9 @@ func decodeMeshKey(s string) (*ecdh.PrivateKey, error) {
 
 func newMesh(static *ecdh.PrivateKey, dev Device, selfIP, server netip.Addr, port int) (*Mesh, error) {
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: port})
+	if err != nil && port != 0 {
+		conn, err = net.ListenUDP("udp4", &net.UDPAddr{}) // port doluysa rastgele
+	}
 	if err != nil {
 		return nil, fmt.Errorf("mesh UDP: %w", err)
 	}
@@ -179,7 +185,31 @@ func (m *Mesh) localEndpoints() []netip.AddrPort {
 		}
 		out = append(out, netip.AddrPortFrom(ip, port))
 	}
+	if mp := m.mapped.Load(); mp != nil && mp.IsValid() {
+		out = append([]netip.AddrPort{*mp}, out...) // modemde açılmış adres en önce
+	}
 	return out
+}
+
+// setMapped: modemde port açıldı/kapandı; sunucuya yeni adresleri bildir.
+func (m *Mesh) setMapped(ep netip.AddrPort, method string) {
+	m.mapped.Store(&ep)
+	m.mapMethod.Store(&method)
+	if ep.IsValid() {
+		log.Printf("modemde port açıldı / router port mapped (%s): %s", method, ep)
+	}
+	if c := m.ctrlConn.Load(); c != nil {
+		(*c).Close() // kontrol kanalı yeniden bağlanıp yeni adresi bildirir
+	}
+}
+
+// PortMap: arayüz için "UPnP 1.2.3.4:41641" gibi.
+func (m *Mesh) PortMap() string {
+	ep, me := m.mapped.Load(), m.mapMethod.Load()
+	if ep == nil || me == nil || !ep.IsValid() {
+		return ""
+	}
+	return *me + " " + ep.String()
 }
 
 // ---- kontrol kanalı ----
@@ -188,7 +218,11 @@ func (m *Mesh) localEndpoints() []netip.AddrPort {
 func (m *Mesh) runControl(dial func(ctx context.Context) (net.Conn, error), token, host string) {
 	backoff := time.Second
 	for m.ctx.Err() == nil {
+		start := time.Now()
 		err := m.controlOnce(dial, token, host)
+		if time.Since(start) > 30*time.Second {
+			backoff = time.Second // uzun süre bağlı kaldıysa hemen yeniden dene
+		}
 		if errors.Is(err, errMeshDisabled) {
 			log.Printf("mesh: sunucuda kapalı / disabled on the server")
 			return
@@ -217,6 +251,8 @@ func (m *Mesh) controlOnce(dial func(ctx context.Context) (net.Conn, error), tok
 	defer c.Close()
 	stop := context.AfterFunc(m.ctx, func() { c.Close() })
 	defer stop()
+	m.ctrlConn.Store(&c)
+	defer m.ctrlConn.CompareAndSwap(&c, nil)
 	eps := m.localEndpoints()
 	es := make([]string, len(eps))
 	for i, e := range eps {

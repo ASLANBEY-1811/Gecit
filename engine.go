@@ -104,10 +104,25 @@ type EngineStatus struct {
 	Mesh    *MeshStatus `json:"mesh,omitempty"`
 }
 
+// meshDefaultPort: Tailscale gibi sabit varsayılan port (modem eşlemesi kalıcı olsun).
+const meshDefaultPort = 41641
+
+// localIPFor: hedefe giderken kullanılacak yerel IP (paket göndermeden).
+func localIPFor(dst netip.Addr) netip.Addr {
+	c, err := net.Dial("udp4", net.JoinHostPort(dst.String(), "9"))
+	if err != nil {
+		return netip.Addr{}
+	}
+	defer c.Close()
+	a, _ := netip.ParseAddrPort(c.LocalAddr().String())
+	return a.Addr().Unmap()
+}
+
 type MeshStatus struct {
-	Exit       string       `json:"exit,omitempty"` // seçili çıkış noktası
-	ExitActive bool         `json:"exit_active"`    // şu an onun üzerinden mi çıkılıyor
-	Offering   bool         `json:"offering_exit"`  // bu cihaz çıkış noktası mı
+	PortMap    string       `json:"port_map,omitempty"` // modemde açılan port
+	Exit       string       `json:"exit,omitempty"`     // seçili çıkış noktası
+	ExitActive bool         `json:"exit_active"`        // şu an onun üzerinden mi çıkılıyor
+	Offering   bool         `json:"offering_exit"`      // bu cihaz çıkış noktası mı
 	Online     bool         `json:"online"`
 	Public     string       `json:"public,omitempty"`
 	Peers      []PeerStatus `json:"peers"`
@@ -158,7 +173,7 @@ func (e *Engine) Status() EngineStatus {
 	if m := e.mesh.Load(); m != nil && m.peerMode {
 		on, pub, peers := m.Status()
 		ex, act := m.ExitStatus()
-		st.Mesh = &MeshStatus{Online: on, Public: pub, Peers: peers, Exit: ex, ExitActive: act, Offering: m.advertiseExit.Load()}
+		st.Mesh = &MeshStatus{Online: on, Public: pub, Peers: peers, Exit: ex, ExitActive: act, Offering: m.advertiseExit.Load(), PortMap: m.PortMap()}
 	}
 	return st
 }
@@ -331,7 +346,7 @@ func (e *Engine) startMesh(cfg *ClientConfig, info *tunnelInfo, server netip.Add
 	if err != nil {
 		return fmt.Errorf("mesh_key geçersiz: %w", err)
 	}
-	m, err := newMesh(key, dev, info.Addr.Addr(), server.Addr(), 0)
+	m, err := newMesh(key, dev, info.Addr.Addr(), server.Addr(), meshDefaultPort)
 	if err != nil {
 		return err
 	}
@@ -363,6 +378,28 @@ func (e *Engine) startMesh(cfg *ClientConfig, info *tunnelInfo, server netip.Add
 	}
 	cl.add(m.Close)
 	e.mesh.Store(m)
+	if cfg.Mesh {
+		// Modemde mesh portunu aç (UPnP / NAT-PMP / PCP): doğrudan bağlantı şansını artırır.
+		if gw, err := platGateway(); err == nil {
+			local := localIPFor(gw)
+			if local.IsValid() && local.IsPrivate() {
+				pm := newPortMapper(gw, local, uint16(m.conn.LocalAddr().(*net.UDPAddr).Port))
+				if cfg.FullTunnel {
+					pm.bind = func(c *net.UDPConn) { platBindPhysical(c) }
+				}
+				pctx, pstop := context.WithCancel(context.Background())
+				done := make(chan struct{})
+				go func() { pm.run(pctx, m.setMapped); close(done) }()
+				cl.add(func() { // kapanışta modemdeki eşlemeyi kaldır (en çok 3 sn bekle)
+					pstop()
+					select {
+					case <-done:
+					case <-time.After(3 * time.Second):
+					}
+				})
+			}
+		}
+	}
 	host := cfg.SNI
 	if host == "" {
 		host = cfg.Server

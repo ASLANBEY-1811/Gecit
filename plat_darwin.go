@@ -251,3 +251,11 @@ func platBindPhysical(c *net.UDPConn) error {
 func platExitNode(dev TunDev, subnet netip.Prefix) (func(), error) {
 	return nil, errors.New("çıkış noktası şimdilik yalnızca Linux'ta / exit node is Linux-only for now")
 }
+
+func platGateway() (netip.Addr, error) {
+	gw, _, err := defaultRouteDarwin()
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	return netip.ParseAddr(gw)
+}

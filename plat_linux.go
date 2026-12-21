@@ -150,3 +150,11 @@ func platExitNode(dev TunDev, subnet netip.Prefix) (func(), error) {
 	}
 	return cl.run, nil
 }
+
+func platGateway() (netip.Addr, error) {
+	gw, _, err := defaultRoute()
+	if err == nil && !gw.IsValid() {
+		err = errors.New("ağ geçidi yok")
+	}
+	return gw, err
+}
