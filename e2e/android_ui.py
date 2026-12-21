@@ -93,6 +93,8 @@ def check(ok, msg):
 adb("install", "-r", APK)
 adb("shell", "cmd", "locale", "set-app-locales", "app.gecit", "--locales", "tr-TR", check=False)
 adb("shell", "pm", "grant", "app.gecit", "android.permission.POST_NOTIFICATIONS", check=False)
+# Sistem VPN izin penceresi otomatik dokunuşları kabul etmeyebilir: izni önceden ver
+adb("shell", "appops", "set", "app.gecit", "ACTIVATE_VPN", "allow", check=False)
 adb("shell", "am", "start", "-W", "-n", "app.gecit/.MainActivity")
 time.sleep(3)
 
@@ -124,18 +126,9 @@ for _ in range(4):
 check(len(nodes) == 1, "gönder düğmesi bulundu")
 adb("shell", "input", "tap", *map(str, center(nodes[0])))
 
-print("== VPN izni")
-ok = find(["Tamam", "OK", "TAMAM"], timeout=30)
-shot("3-vpn-izni")
-check(ok is not None, "Android VPN izin penceresi açıldı (giriş başarılı)")
-for _ in range(6):  # pencere açılırken dokunuş boşa gidebilir: kapanana dek tekrar
-    ok = find(["Tamam", "OK", "TAMAM"], timeout=3)
-    if ok is None:
-        break
-    time.sleep(1)
-    adb("shell", "input", "tap", *map(str, center(ok)))
-    time.sleep(2)
-
+print("== Giriş sonucu")
+time.sleep(2)
+shot("3-giris-sonrasi")
 print("== Bağlantı")
 conn = find(["Korunuyor"], timeout=40)
 if conn is None:
