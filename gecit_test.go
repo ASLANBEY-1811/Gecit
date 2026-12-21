@@ -469,3 +469,94 @@ func TestMeshKeyGenerated(t *testing.T) {
 		t.Fatal("geçersiz anahtar kabul edildi")
 	}
 }
+
+// ML-KEM anahtarı/şifreli metni değiştirilirse el sıkışma başarısız olmalı.
+func TestMeshPQTamper(t *testing.T) {
+	si, sr := newKey(), newKey()
+	m1, pend, err := createInit(si, sr.PublicKey().Bytes(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m1)+28 > 1500 || respLen+28 > 1500 {
+		t.Fatalf("el sıkışma MTU'yu aşıyor: %d / %d", len(m1), respLen)
+	}
+	bad := append([]byte(nil), m1...)
+	bad[85+100] ^= 1 // ML-KEM anahtarının içinde
+	if _, err := consumeInit(sr, bad); err == nil {
+		t.Fatal("değiştirilmiş ML-KEM anahtarı kabul edildi")
+	}
+	ir, err := consumeInit(sr, m1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, _, err := createResp(ir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad2 := append([]byte(nil), m2...)
+	bad2[41+500] ^= 1 // ML-KEM şifreli metninin içinde
+	if _, err := consumeResp(si, pend, bad2); err == nil {
+		t.Fatal("değiştirilmiş ML-KEM şifreli metni kabul edildi")
+	}
+	if _, err := consumeResp(si, pend, m2); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// İstemci TLS'te kuantum sonrası hibrit anahtar değişimi (X25519MLKEM768) sunmalı.
+func TestTLSOffersPostQuantum(t *testing.T) {
+	env := startServer(t)
+	cc, _ := env.store.AddUser("pq")
+	got := make(chan []tls.CurveID, 1)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+			got <- h.SupportedCurves
+			return nil, fmt.Errorf("yeter")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			c.(*tls.Conn).Handshake()
+			c.Close()
+		}
+	}()
+	dialTLS(context.Background(), ln.Addr().String(), &cc)
+	curves := <-got
+	for _, c := range curves {
+		if c == tls.X25519MLKEM768 {
+			return
+		}
+	}
+	t.Fatalf("X25519MLKEM768 sunulmadı: %v", curves)
+}
+
+// Aynı IP'den çok sayıda yarım bağlantı sınırlanmalı, gerçek istemci yine bağlanabilmeli.
+func TestHandshakeLimit(t *testing.T) {
+	env := startServer(t)
+	cc, _ := env.store.AddUser("limit")
+	var conns []net.Conn
+	for i := 0; i < hsPerIP; i++ {
+		c, err := net.Dial("tcp", env.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, c)
+	}
+	time.Sleep(200 * time.Millisecond)
+	extra, _ := net.Dial("tcp", env.addr)
+	extra.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := extra.Read(make([]byte, 1)); err == nil || strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("sınır aşan bağlantı kapatılmadı: %v", err)
+	}
+	for _, c := range conns {
+		c.Close()
+	}
+	time.Sleep(200 * time.Millisecond)
+	if _, _, _, err := dialTunnel(context.Background(), env.addr, &cc); err != nil {
+		t.Fatalf("sınır boşaldıktan sonra bağlanılamadı: %v", err)
+	}
+}

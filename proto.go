@@ -15,7 +15,6 @@ package main
 
 import (
 	"bufio"
-	"encoding/binary"
 	"errors"
 	"io"
 	"net/netip"
@@ -33,13 +32,42 @@ const (
 
 var errFrameTooBig = errors.New("çerçeve çok büyük")
 
+// Paket tamponu havuzu: paket başına bellek ayırmayı ortadan kaldırır
+// (kanal tabanlı serbest liste; sync.Pool'un aksine dilim için ayırma yapmaz).
+const pktBufSize = 2048
+
+var pktFree = make(chan []byte, 8192)
+
+func getPkt(n int) []byte {
+	if n <= pktBufSize {
+		select {
+		case b := <-pktFree:
+			return b[:n]
+		default:
+			return make([]byte, n, pktBufSize)
+		}
+	}
+	return make([]byte, n)
+}
+
+func putPkt(b []byte) {
+	if cap(b) == pktBufSize {
+		select {
+		case pktFree <- b[:0]:
+		default:
+		}
+	}
+}
+
 func writeFrame(w *bufio.Writer, p []byte) error {
 	if len(p) > maxPacket {
 		return errFrameTooBig
 	}
-	var h [2]byte
-	binary.BigEndian.PutUint16(h[:], uint16(len(p)))
-	if _, err := w.Write(h[:]); err != nil {
+	// WriteByte: başlık için bellek ayrılmaz.
+	if err := w.WriteByte(byte(len(p) >> 8)); err != nil {
+		return err
+	}
+	if err := w.WriteByte(byte(len(p))); err != nil {
 		return err
 	}
 	_, err := w.Write(p)
@@ -48,11 +76,15 @@ func writeFrame(w *bufio.Writer, p []byte) error {
 
 // readFrame buf içine bir çerçeve okur; keepalive için n=0 döner.
 func readFrame(r *bufio.Reader, buf []byte) (int, error) {
-	var h [2]byte
-	if _, err := io.ReadFull(r, h[:]); err != nil {
+	hi, err := r.ReadByte()
+	if err != nil {
 		return 0, err
 	}
-	n := int(binary.BigEndian.Uint16(h[:]))
+	lo, err := r.ReadByte()
+	if err != nil {
+		return 0, err
+	}
+	n := int(hi)<<8 | int(lo)
 	if n > len(buf) {
 		return 0, errFrameTooBig
 	}
@@ -72,12 +104,17 @@ func frameWriter(w *bufio.Writer, out <-chan []byte, done <-chan struct{}) error
 		case <-done:
 			return nil
 		case p := <-out:
-			if err := writeFrame(w, p); err != nil {
+			err := writeFrame(w, p)
+			putPkt(p)
+			if err != nil {
 				return err
 			}
 			// Kuyrukta bekleyenleri aynı TLS kaydında gönder.
-			for len(out) > 0 && w.Buffered() < 32*1024 {
-				if err := writeFrame(w, <-out); err != nil {
+			for len(out) > 0 && w.Buffered() < 48*1024 {
+				q := <-out
+				err := writeFrame(w, q)
+				putPkt(q)
+				if err != nil {
 					return err
 				}
 			}

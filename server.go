@@ -31,7 +31,44 @@ func (s *session) close() {
 	s.once.Do(func() { close(s.done); s.conn.Close() })
 }
 
+// hsLimiter: kimliği doğrulanmamış eş zamanlı bağlantıları IP başına ve toplamda
+// sınırlar (TLS el sıkışması seliyle CPU tüketme saldırılarına karşı).
+type hsLimiter struct {
+	mu    sync.Mutex
+	per   map[netip.Addr]int
+	total int
+}
+
+const (
+	hsPerIP = 16
+	hsTotal = 1024
+)
+
+func (l *hsLimiter) acquire(ip netip.Addr) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.per == nil {
+		l.per = map[netip.Addr]int{}
+	}
+	if l.total >= hsTotal || l.per[ip] >= hsPerIP {
+		return false
+	}
+	l.per[ip]++
+	l.total++
+	return true
+}
+
+func (l *hsLimiter) release(ip netip.Addr) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.per[ip]--; l.per[ip] <= 0 {
+		delete(l.per, ip)
+	}
+	l.total--
+}
+
 type Server struct {
+	hs    hsLimiter
 	store *ConfigStore
 	dev   Device
 	gw    netip.Prefix // sunucunun tünel adresi (ör. 10.8.0.1/24)
@@ -112,12 +149,13 @@ func (s *Server) tunLoop() error {
 		if ss == nil {
 			continue
 		}
-		p := make([]byte, n)
+		p := getPkt(n)
 		copy(p, buf[:n])
 		select {
 		case ss.out <- p:
 			ss.tx.Add(uint64(n))
 		default: // kuyruk dolu: düşür (TCP yeniden gönderir)
+			putPkt(p)
 		}
 	}
 }
@@ -165,6 +203,21 @@ func fakeResponse(c net.Conn, path string) {
 
 func (s *Server) handle(c net.Conn) {
 	defer c.Close()
+	ip := netip.Addr{}
+	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
+		ip = ap.Addr().Unmap()
+	}
+	if !s.hs.acquire(ip) {
+		return // bu IP'den çok fazla yarım bağlantı
+	}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			s.hs.release(ip)
+		}
+	}
+	defer release()
 	c.SetDeadline(time.Now().Add(handshakeTimeout))
 	br := bufio.NewReaderSize(c, 64*1024)
 	req, err := http.ReadRequest(br)
@@ -175,6 +228,7 @@ func (s *Server) handle(c net.Conn) {
 		return
 	}
 	u, ok := s.auth(req)
+	release() // kimlik doğrulama bitti; uzun süreli oturum sınırdan sayılmaz
 	switch {
 	case ok && req.URL.Path == tunnelPath && strings.EqualFold(req.Header.Get("Upgrade"), "websocket"):
 		s.handleTunnel(c, br, u)

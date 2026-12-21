@@ -84,6 +84,9 @@ type Mesh struct {
 	publicEP netip.AddrPort
 	online   bool
 
+	batch *udpBatch
+	clock atomic.Int64 // kaba saat (unix ns), sıcak yolda time.Now yerine
+
 	initWindow time.Time // yalnızca recvLoop'ta kullanılır
 	initCount  int
 
@@ -104,16 +107,39 @@ func newMesh(static *ecdh.PrivateKey, dev Device, selfIP, server netip.Addr, por
 	if err != nil {
 		return nil, fmt.Errorf("mesh UDP: %w", err)
 	}
-	conn.SetReadBuffer(4 << 20)
-	conn.SetWriteBuffer(4 << 20)
+	conn.SetReadBuffer(8 << 20)
+	conn.SetWriteBuffer(8 << 20)
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Mesh{static: static, pub: static.PublicKey().Bytes(), conn: conn, dev: dev, selfIP: selfIP, server: server,
 		peers: map[netip.Addr]*meshPeer{}, byKey: map[string]*meshPeer{}, idx: map[uint32]keyRef{},
-		pendIdx: map[uint32]*meshPeer{}, ctx: ctx, cancel: cancel}
+		pendIdx: map[uint32]*meshPeer{}, ctx: ctx, cancel: cancel,
+		batch: newUDPBatch(conn, udpBatchSize)}
+	m.clock.Store(time.Now().UnixNano())
 	go m.recvLoop()
 	go m.timerLoop()
+	go func() { // kaba saat
+		t := time.NewTicker(50 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-t.C:
+				m.clock.Store(now.UnixNano())
+			}
+		}
+	}()
 	return m, nil
 }
+
+const (
+	udpBatchSize = 64
+	udpBufSize   = 4096 // tek UDP paketi için yeterli (MTU + başlıklar)
+)
+
+var udpPool = sync.Pool{New: func() any { b := make([]byte, 0, udpBufSize); return &b }}
+
+func (m *Mesh) now() time.Time { return time.Unix(0, m.clock.Load()) }
 
 func (m *Mesh) Close() {
 	m.cancel()
@@ -323,36 +349,46 @@ func (m *Mesh) pingServer() {
 }
 
 func (m *Mesh) recvLoop() {
-	buf := make([]byte, maxPacket)
+	bufs := make([][]byte, udpBatchSize)
+	for i := range bufs {
+		bufs[i] = make([]byte, udpBufSize)
+	}
+	sizes := make([]int, udpBatchSize)
+	srcs := make([]netip.AddrPort, udpBatchSize)
 	for {
-		n, src, err := m.conn.ReadFromUDPAddrPort(buf)
+		cnt, err := m.batch.ReadBatch(bufs, sizes, srcs)
 		if err != nil {
 			if m.ctx.Err() != nil {
 				return
 			}
+			time.Sleep(time.Millisecond)
 			continue
 		}
-		if n == 0 {
-			continue
-		}
-		src = netip.AddrPortFrom(src.Addr().Unmap(), src.Port())
-		pkt := buf[:n]
-		switch pkt[0] {
-		case msgData:
-			m.handleData(pkt, src)
-		case msgInit:
-			m.handleInit(pkt, src)
-		case msgResp:
-			m.handleResp(pkt, src)
-		case msgPunch:
-			m.handlePunch(pkt, src)
-		case msgSrvPong:
-			if n == 7 && src.Addr() == m.server {
-				ep := netip.AddrPortFrom(netip.AddrFrom4([4]byte(pkt[1:5])), binary.BigEndian.Uint16(pkt[5:7]))
-				m.mu.Lock()
-				m.publicEP = ep
-				m.mu.Unlock()
+		now := time.Now()
+		for i := 0; i < cnt; i++ {
+			if sizes[i] > 0 {
+				m.handlePacket(bufs[i][:sizes[i]], netip.AddrPortFrom(srcs[i].Addr().Unmap(), srcs[i].Port()), now)
 			}
+		}
+	}
+}
+
+func (m *Mesh) handlePacket(pkt []byte, src netip.AddrPort, now time.Time) {
+	switch pkt[0] {
+	case msgData:
+		m.handleData(pkt, src, now)
+	case msgInit:
+		m.handleInit(pkt, src)
+	case msgResp:
+		m.handleResp(pkt, src)
+	case msgPunch:
+		m.handlePunch(pkt, src)
+	case msgSrvPong:
+		if len(pkt) == 7 && src.Addr() == m.server {
+			ep := netip.AddrPortFrom(netip.AddrFrom4([4]byte(pkt[1:5])), binary.BigEndian.Uint16(pkt[5:7]))
+			m.mu.Lock()
+			m.publicEP = ep
+			m.mu.Unlock()
 		}
 	}
 }
@@ -473,7 +509,7 @@ func (m *Mesh) handlePunch(pkt []byte, src netip.AddrPort) {
 	p.mu.Unlock()
 }
 
-func (m *Mesh) handleData(pkt []byte, src netip.AddrPort) {
+func (m *Mesh) handleData(pkt []byte, src netip.AddrPort, now time.Time) {
 	if len(pkt) < dataHdrLen {
 		return
 	}
@@ -483,12 +519,11 @@ func (m *Mesh) handleData(pkt []byte, src netip.AddrPort) {
 	if !ok {
 		return
 	}
-	plain, err := ref.kp.decrypt(pkt)
+	plain, err := ref.kp.decryptInPlace(pkt, now)
 	if err != nil {
 		return
 	}
 	p := ref.peer
-	now := time.Now()
 	p.mu.Lock()
 	var drop *keypair
 	if p.next == ref.kp { // yanıtlayıcı: anahtar onaylandı
@@ -525,6 +560,7 @@ func (m *Mesh) sendKeepalive(p *meshPeer) {
 }
 
 // TrySend, hedef doğrudan bağlı bir eşse paketi UDP ile gönderir.
+// (Ölçümlerde senkron gönderim, kuyruk+toplu gönderimden hızlı çıktı.)
 func (m *Mesh) TrySend(pkt []byte) bool {
 	dst, ok := ipv4Dst(pkt)
 	if !ok {
@@ -536,7 +572,7 @@ func (m *Mesh) TrySend(pkt []byte) bool {
 	if p == nil {
 		return false
 	}
-	now := time.Now()
+	now := m.now()
 	p.mu.Lock()
 	if !p.directLocked(now) {
 		p.mu.Unlock()
@@ -545,11 +581,19 @@ func (m *Mesh) TrySend(pkt []byte) bool {
 	kp, to := p.cur, p.endpoint
 	p.lastTx = now
 	p.mu.Unlock()
-	b, err := kp.encrypt(pkt)
+	if len(pkt)+dataHdrLen+16 > udpBufSize {
+		return false // çok büyük: sunucu tüneline bırak
+	}
+	bp := udpPool.Get().(*[]byte)
+	out, err := kp.encryptTo((*bp)[:0], pkt)
 	if err != nil {
+		udpPool.Put(bp)
 		return false
 	}
-	if _, err := m.conn.WriteToUDPAddrPort(b, to); err != nil {
+	_, err = m.conn.WriteToUDPAddrPort(out, to)
+	*bp = out[:0]
+	udpPool.Put(bp)
+	if err != nil {
 		return false
 	}
 	p.tx.Add(uint64(len(pkt)))

@@ -269,7 +269,7 @@ func (e *Engine) run(ctx context.Context, cfg *ClientConfig) error {
 		}
 		log.Printf("bağlantı koptu / connection lost (%v): %v", time.Since(start).Round(time.Second), err)
 		for len(out) > 0 {
-			<-out
+			putPkt(<-out)
 		}
 		if time.Since(start) < 5*time.Second && !sleepCtx(ctx, backoff) {
 			return nil

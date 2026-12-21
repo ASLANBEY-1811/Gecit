@@ -160,12 +160,13 @@ func tunReader(dev Device, out chan []byte, mesh func() *Mesh, tx *atomic.Uint64
 			tx.Add(uint64(n))
 			continue
 		}
-		p := make([]byte, n)
+		p := getPkt(n)
 		copy(p, buf[:n])
 		select {
 		case out <- p:
 			tx.Add(uint64(n))
 		default:
+			putPkt(p)
 		}
 	}
 }

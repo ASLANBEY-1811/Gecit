@@ -20,7 +20,8 @@ Geçit iki işi tek programda yapar:
 
 | Özellik | |
 |---|---|
-| Şifreleme | TLS 1.3 (sunucu tüneli), X25519 + AES-256-GCM (mesh P2P) |
+| Şifreleme | TLS 1.3 + kuantum sonrası X25519MLKEM768 (tünel), X25519 + ML-KEM-768 + AES-256-GCM (mesh P2P) |
+| Hız | Çekirdek başına ~5 Gbit/s (tünel ve P2P), paket başına neredeyse sıfır bellek ayırma |
 | Sertifika doğrulama | SHA-256 parmak izi sabitleme (pinning): ortadaki adam saldırısına karşı |
 | Gizlenme | Doğru anahtarı olmayan herkes sıradan bir nginx sitesi görür |
 | Sızıntı koruması | DNS sunucu üzerinden, IPv6 engellenir, sunucu rotası ayrı tutulur |
@@ -116,6 +117,13 @@ Değişiklikten sonra: `sudo systemctl reload gecit` (kullanıcılar) veya `rest
 ## Güvenlik notları
 
 - Sunucu tüneli tamamen TLS 1.3'e dayanır. Kendi şifreleme algoritmamız **yoktur**.
+- **Kuantum sonrası koruma:** Masaüstü istemci ile sunucu arasındaki TLS bağlantısı hibrit
+  X25519MLKEM768 anahtar değişimi kullanır. Mesh el sıkışması da X25519 ile ML-KEM-768'i (FIPS 203)
+  birleştirir. Bugün kaydedilen trafik, ileride kuantum bilgisayarla da çözülemez.
+- **Saldırı sınırları:** Sunucu IP başına en çok 16, toplamda 1024 doğrulanmamış bağlantı kabul eder.
+  Mesh saniyede en çok 100 el sıkışma işler.
+- **Kopma koruması (kill switch):** Bağlantı koparsa rotalar yerinde kalır. Trafik şifresiz
+  dışarı sızmaz, yeniden bağlanana kadar bekletilir.
 - Mesh katmanı yalnızca standart ilkel öğeleri (X25519, HKDF-SHA256, AES-GCM) WireGuard/Noise'a benzer
   biçimde birleştirir. Testlerle doğrulanmıştır, ancak **bağımsız bir güvenlik denetiminden geçmemiştir**.
   Hayati risk taşıyan kullanımlardan önce denetim önerilir.
@@ -136,6 +144,7 @@ Değişiklikten sonra: `sudo systemctl reload gecit` (kullanıcılar) veya `rest
 
 ```sh
 go test -race ./...            # birim + entegrasyon testleri (sahte TUN, gerçek TLS, mesh P2P)
+go test -run X -bench . .      # hız ölçümleri (tünel, P2P, şifreleme)
 sudo ./e2e/run.sh              # Linux ağ ad alanlarıyla uçtan uca test (TUN, NAT, rotalar, DNS, mesh)
 ./build.sh                     # tüm platformlar için dist/
 ```
@@ -171,7 +180,8 @@ printed by the installer.
 
 ### Security and limitations
 
-The server tunnel relies entirely on TLS 1.3, with no custom cryptography. The mesh layer composes standard primitives
+The server tunnel relies entirely on TLS 1.3 with hybrid post-quantum key exchange (X25519MLKEM768), with no custom cryptography.
+The mesh handshake is hybrid X25519 + ML-KEM-768. The mesh layer composes standard primitives
 in a WireGuard/Noise-like design and is covered by tests, but it has **not been independently audited**.
 The tunnel runs over TCP. Go's TLS fingerprint differs from browsers'. Mobile apps have no direct P2P yet.
 Windows and macOS builds compile but haven't been run on those systems. The Linux build passes 22
