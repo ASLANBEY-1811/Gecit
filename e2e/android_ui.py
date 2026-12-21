@@ -92,97 +92,109 @@ def check(ok, msg):
         fails.append(msg)
 
 
-adb("install", "-r", APK)
-adb("logcat", "-c", check=False)
-adb("shell", "cmd", "locale", "set-app-locales", "app.gecit", "--locales", "tr-TR", check=False)
-adb("shell", "pm", "grant", "app.gecit", "android.permission.POST_NOTIFICATIONS", check=False)
-# Sistem VPN izin penceresi otomatik dokunuşları kabul etmeyebilir: izni önceden ver
-adb("shell", "appops", "set", "app.gecit", "ACTIVATE_VPN", "allow", check=False)
-adb("shell", "am", "start", "-W", "-n", "app.gecit/.MainActivity")
-time.sleep(3)
+def logs():
+    out = adb("logcat", "-d", "-v", "time", check=False)
+    keep = [l for l in out.splitlines() if re.search(r"gecit|Gecit|AndroidRuntime|ActivityTaskManager|ActivityManager.*(Kill|died|crash)|am_finish|Force finishing", l)]
+    print("== Android kayıtları (son 80)\n" + "\n".join(keep[-80:]))
 
-print("== Giriş ekranı")
-check(find(["Hesap oluştur"]) is not None, "Türkçe giriş ekranı açıldı")
-check(find(["Bağlantıyı değiştir", "Change link"], timeout=2) is None, "eski 'Bağlantıyı değiştir' düğmesi yok")
-shot("1-giris-acik-tema")
 
-tap(["Hesap oluştur"])  # sekme
-check(len(edits()) >= 2, f"giriş alanları görünüyor ({len(edits())})")
-type_into(field("E-posta"), "ibrahim@ornek.com")
-check((field("E-posta").get("text") or "") == "ibrahim@ornek.com", "e-posta doğru yazıldı")
-adb("shell", "input", "keyevent", "4")  # klavyeyi kapat
-type_into(field("Parola"), "cok-gizli-parola-1")
-adb("shell", "input", "keyevent", "4")
-type_into(field("Sunucu"), TARGET)
-check((field("Sunucu").get("text") or "") == TARGET, "sunucu adresi doğru yazıldı")
-adb("shell", "input", "keyevent", "4")
-time.sleep(1)
-shot("2-hesap-olustur-dolu")
+try:
+    adb("install", "-r", APK)
+    adb("logcat", "-c", check=False)
+    adb("shell", "cmd", "locale", "set-app-locales", "app.gecit", "--locales", "tr-TR", check=False)
+    adb("shell", "pm", "grant", "app.gecit", "android.permission.POST_NOTIFICATIONS", check=False)
+    # Sistem VPN izin penceresi otomatik dokunuşları kabul etmeyebilir: izni önceden ver
+    adb("shell", "appops", "set", "app.gecit", "ACTIVATE_VPN", "allow", check=False)
+    adb("shell", "am", "start", "-W", "-n", "app.gecit/.MainActivity")
+    time.sleep(3)
 
-# Gönder: birincil "Hesap oluştur" düğmesi (sekmeden sonraki eşleşme; görünmüyorsa kaydır)
-for _ in range(4):
-    nodes = [n for n in dump().iter("node") if (n.get("text") or "") == "Hesap oluştur" and n.get("class") == "android.widget.Button"]
-    if nodes:
-        break
-    adb("shell", "input", "swipe", "540", "1600", "540", "700", "300")
-    time.sleep(1)
-check(len(nodes) == 1, "gönder düğmesi bulundu")
-adb("shell", "input", "tap", *map(str, center(nodes[0])))
+    print("== Giriş ekranı")
+    check(find(["Hesap oluştur"]) is not None, "Türkçe giriş ekranı açıldı")
+    check(find(["Bağlantıyı değiştir", "Change link"], timeout=2) is None, "eski 'Bağlantıyı değiştir' düğmesi yok")
+    shot("1-giris-acik-tema")
 
-print("== Giriş sonucu")
-time.sleep(2)
-shot("3-giris-sonrasi")
-print("== Bağlantı")
-conn = find(["Korunuyor"], timeout=40)
-if conn is None:
-    print("  ekrandaki hata:", [n.get("text") for n in dump().iter("node") if n.get("text")])
-    print("== çökme kaydı\n" + (adb("logcat", "-d", "-b", "crash", check=False)[-6000:] or "(yok)"))
-    print(adb("logcat", "-d", "*:E", check=False)[-5000:])
-time.sleep(4)
-shot("4-bagli-acik-tema")
-check(conn is not None, "bağlandı: 'Korunuyor'")
-check(find(["Cihazlarım"], timeout=3) is not None, "'Cihazlarım' bölümü görünüyor")
-txt = " ".join((n.get("text") or "") for n in dump().iter("node"))
-check("Hızlı yol (UDP)" in txt or "TLS" in txt, "bağlantı yolu gösteriliyor")
-srv = open(SRVLOG).read()
-check("uygulamadan giriş" in srv, "sunucu: uygulamadan giriş kaydı")
-check("ibrahim@ornek.com" in srv, "sunucu: hesap açıldı")
-
-print("== Koyu tema")
-adb("shell", "cmd", "uimode", "night", "yes")
-time.sleep(3)
-adb("shell", "am", "start", "-W", "-n", "app.gecit/.MainActivity")
-time.sleep(3)
-shot("5-bagli-koyu-tema")
-
-print("== Hesap menüsü ve çıkış")
-tap(["Hesap"])
-shot("6-hesap-menusu")
-check(find(["ibrahim@ornek.com olarak giriş yapıldı"], timeout=3) is not None, "menüde giriş yapılan e-posta")
-tap(["Çıkış yap"])
-tap(["Çıkış yap", "ÇIKIŞ YAP"])  # onay penceresindeki düğme büyük harfle
-check(find(["Giriş yap"], timeout=10) is not None, "çıkış sonrası giriş ekranı")
-shot("7-cikis-sonrasi-koyu")
-
-print("== Aynı hesapla tekrar giriş (yeni cihaz açılmamalı)")
-if True:
+    tap(["Hesap oluştur"])  # sekme
+    check(len(edits()) >= 2, f"giriş alanları görünüyor ({len(edits())})")
+    type_into(field("E-posta"), "ibrahim@ornek.com")
+    check((field("E-posta").get("text") or "") == "ibrahim@ornek.com", "e-posta doğru yazıldı")
+    adb("shell", "input", "keyevent", "4")  # klavyeyi kapat
     type_into(field("Parola"), "cok-gizli-parola-1")
     adb("shell", "input", "keyevent", "4")
+    type_into(field("Sunucu"), TARGET)
+    check((field("Sunucu").get("text") or "") == TARGET, "sunucu adresi doğru yazıldı")
+    adb("shell", "input", "keyevent", "4")
     time.sleep(1)
-    nodes = [n for n in dump().iter("node") if (n.get("text") or "") == "Giriş yap" and n.get("class") == "android.widget.Button"]
-    if not nodes:
-        adb("shell", "input", "swipe", "540", "1600", "540", "700", "300"); time.sleep(1)
-        nodes = [n for n in dump().iter("node") if (n.get("text") or "") == "Giriş yap" and n.get("class") == "android.widget.Button"]
-    adb("shell", "input", "tap", *map(str, center(nodes[0])))
-    check(find(["Korunuyor"], timeout=40) is not None, "tekrar giriş yapıp bağlandı")
-    time.sleep(2)
-    srv = open(SRVLOG).read()
-    names = set(re.findall(r"uygulamadan giriş / app sign-in: (\S+)", srv))
-    check(len(names) == 1, f"aynı cihaz adı kullanıldı (yeni cihaz açılmadı): {names}")
-shot("8-tekrar-giris")
+    shot("2-hesap-olustur-dolu")
 
-print("== Android çökme kayıtları")
-print(adb("logcat", "-d", "-b", "crash", check=False)[-6000:] or "  (çökme yok)")
-print(adb("logcat", "-d", "-s", "AndroidRuntime:E", "GecitVpn:*", "ActivityManager:W", check=False)[-4000:])
-print(f"\nSONUÇ / RESULT: {len(fails)} başarısız")
-sys.exit(1 if fails else 0)
+    # Gönder: birincil "Hesap oluştur" düğmesi (sekmeden sonraki eşleşme; görünmüyorsa kaydır)
+    for _ in range(4):
+        nodes = [n for n in dump().iter("node") if (n.get("text") or "") == "Hesap oluştur" and n.get("class") == "android.widget.Button"]
+        if nodes:
+            break
+        adb("shell", "input", "swipe", "540", "1600", "540", "700", "300")
+        time.sleep(1)
+    check(len(nodes) == 1, "gönder düğmesi bulundu")
+    adb("shell", "input", "tap", *map(str, center(nodes[0])))
+
+    print("== Giriş sonucu")
+    time.sleep(2)
+    shot("3-giris-sonrasi")
+    print("== Bağlantı")
+    conn = find(["Korunuyor"], timeout=40)
+    if conn is None:
+        print("  ekrandaki hata:", [n.get("text") for n in dump().iter("node") if n.get("text")])
+        print("== çökme kaydı\n" + (adb("logcat", "-d", "-b", "crash", check=False)[-6000:] or "(yok)"))
+        print(adb("logcat", "-d", "*:E", check=False)[-5000:])
+    time.sleep(4)
+    shot("4-bagli-acik-tema")
+    check(conn is not None, "bağlandı: 'Korunuyor'")
+    check(find(["Cihazlarım"], timeout=3) is not None, "'Cihazlarım' bölümü görünüyor")
+    txt = " ".join((n.get("text") or "") for n in dump().iter("node"))
+    check("Hızlı yol (UDP)" in txt or "TLS" in txt, "bağlantı yolu gösteriliyor")
+    srv = open(SRVLOG).read()
+    check("uygulamadan giriş" in srv, "sunucu: uygulamadan giriş kaydı")
+    check("ibrahim@ornek.com" in srv, "sunucu: hesap açıldı")
+
+    print("== Koyu tema")
+    adb("shell", "cmd", "uimode", "night", "yes")
+    time.sleep(3)
+    adb("shell", "am", "start", "-W", "-n", "app.gecit/.MainActivity")
+    time.sleep(3)
+    shot("5-bagli-koyu-tema")
+
+    print("== Hesap menüsü ve çıkış")
+    tap(["Hesap"])
+    shot("6-hesap-menusu")
+    check(find(["ibrahim@ornek.com olarak giriş yapıldı"], timeout=3) is not None, "menüde giriş yapılan e-posta")
+    tap(["Çıkış yap"])
+    tap(["Çıkış yap", "ÇIKIŞ YAP"])  # onay penceresindeki düğme büyük harfle
+    check(find(["Giriş yap"], timeout=10) is not None, "çıkış sonrası giriş ekranı")
+    shot("7-cikis-sonrasi-koyu")
+
+    print("== Aynı hesapla tekrar giriş (yeni cihaz açılmamalı)")
+    if True:
+        type_into(field("Parola"), "cok-gizli-parola-1")
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(1)
+        nodes = [n for n in dump().iter("node") if (n.get("text") or "") == "Giriş yap" and n.get("class") == "android.widget.Button"]
+        if not nodes:
+            adb("shell", "input", "swipe", "540", "1600", "540", "700", "300"); time.sleep(1)
+            nodes = [n for n in dump().iter("node") if (n.get("text") or "") == "Giriş yap" and n.get("class") == "android.widget.Button"]
+        adb("shell", "input", "tap", *map(str, center(nodes[0])))
+        check(find(["Korunuyor"], timeout=40) is not None, "tekrar giriş yapıp bağlandı")
+        time.sleep(2)
+        srv = open(SRVLOG).read()
+        names = set(re.findall(r"uygulamadan giriş / app sign-in: (\S+)", srv))
+        check(len(names) == 1, f"aynı cihaz adı kullanıldı (yeni cihaz açılmadı): {names}")
+    shot("8-tekrar-giris")
+
+    logs()
+    print("== Android çökme kayıtları")
+    print(adb("logcat", "-d", "-b", "crash", check=False)[-6000:] or "  (çökme yok)")
+    print(adb("logcat", "-d", "-s", "AndroidRuntime:E", "GecitVpn:*", "ActivityManager:W", check=False)[-4000:])
+    print(f"\nSONUÇ / RESULT: {len(fails)} başarısız")
+    sys.exit(1 if fails else 0)
+
+except Exception:
+    logs()
+    raise
