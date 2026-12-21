@@ -8,6 +8,9 @@
 # İnternet ad alanının 192.168.100.0/24'e rotası yok: istemciler internete
 # YALNIZCA tünel + NAT üzerinden çıkabilir.
 set -u
+# Tüm istemciler dosya tabanlı DNS kullansın: sanal ağdan resolvectl çağrılırsa
+# (arayüz numaraları ad alanına göre farklı) test makinesinin gerçek DNS'i bozulur.
+export GECIT_DNS=file
 BIN=${BIN:-./gecit}; NT=${NT:-/tmp/nettool}; W=$(mktemp -d)
 NS=/run/netns; mkdir -p $NS
 pass=0; fail=0
