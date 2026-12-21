@@ -16,8 +16,13 @@ DefaultDirName={autopf}\Gecit
 DefaultGroupName=Geçit
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
-ArchitecturesAllowed={#Arch}compatible
-ArchitecturesInstallIn64BitMode={#Arch}compatible
+#if Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 OutputDir=..\..\dist
 OutputBaseFilename=Gecit-Setup-{#AppVersion}-{#Arch}
 SetupIconFile=gecit.ico

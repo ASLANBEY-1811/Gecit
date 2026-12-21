@@ -51,7 +51,7 @@ nx gcla curl -s -m 3 http://198.51.100.2/ >/dev/null && bad "VPN'siz internete e
 echo "== tam tünel / full tunnel (alfa)"
 # DNS testini ana sistemi bozmadan yapmak için alfa kendi mount ad alanında, sahte resolv.conf ile çalışır
 printf 'nameserver 9.9.9.9\n' > $W/resolv.conf
-nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a.log 2>&1 &
+nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_DNS=file GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a.log 2>&1 &
 APID=$!
 for i in $(seq 1 30); do grep -q "connected ✓" $W/a.log && break; sleep 0.3; done
 grep -q "connected ✓" $W/a.log && ok "alfa bağlandı" || { bad "alfa bağlanamadı"; cat $W/a.log; }
@@ -78,7 +78,7 @@ grep -q "nameserver 9.9.9.9" $W/resolv.conf && ok "çıkışta DNS geri yüklend
 nx gcla cat /proc/net/route | grep -q gecit0 && bad "çıkışta rotalar kalmış" || ok "bağlantı kesilince rotalar temizlendi"
 nx gcla cat /proc/net/route | awk '$2=="0164A8C0" && $8=="FFFFFFFF"' | grep -q . && bad "bypass rotası kalmış" || ok "bypass rotası temizlendi"
 
-nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a.log 2>&1 &
+nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_DNS=file GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a.log 2>&1 &
 nsenter --net=$NS/gclb env GECIT_HOME=$W/b $BIN connect -config $W/srv/beta.json > $W/b.log 2>&1 &
 for i in $(seq 1 40); do grep -q "direct link" $W/a.log && grep -q "direct link" $W/b.log && break; sleep 0.3; done
 grep -q "mesh_key" $W/srv/alfa.json && ok "mesh anahtarı üretilip kaydedildi" || bad "mesh anahtarı kaydedilmedi"
@@ -95,7 +95,7 @@ echo "  sunucu günlüğü: $(grep -c 'joined' $W/srv.log) mesh katılımı"
 echo "== P2P engelli: sunucu üzerinden aktarma / relay fallback"
 pkill -INT -f "gecit connect"; sleep 1.5
 nsenter --net=$NS/gsrv iptables -I FORWARD -p udp -s 192.168.100.0/24 -d 192.168.100.0/24 -j DROP
-nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a2.log 2>&1 &
+nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_DNS=file GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a2.log 2>&1 &
 nsenter --net=$NS/gclb env GECIT_HOME=$W/b $BIN connect -config $W/srv/beta.json > $W/b2.log 2>&1 &
 for i in $(seq 1 30); do grep -q "connected ✓" $W/a2.log && grep -q "connected ✓" $W/b2.log && break; sleep 0.3; done
 sleep 4

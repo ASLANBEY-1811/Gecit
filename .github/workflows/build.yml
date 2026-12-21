@@ -87,7 +87,7 @@ jobs:
 
   macos:
     name: macOS (.app / .dmg) + iOS
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

@@ -37,7 +37,8 @@ func platBypass(server netip.Addr) (func(), error) {
 
 func platDNS(d TunDev, dns netip.Addr) (func(), error) {
 	name := d.Name()
-	if p, err := exec.LookPath("resolvectl"); err == nil {
+	// GECIT_DNS=file: systemd-resolved'ı atla, doğrudan /etc/resolv.conf kullan.
+	if p, err := exec.LookPath("resolvectl"); err == nil && os.Getenv("GECIT_DNS") != "file" {
 		if exec.Command(p, "dns", name, dns.String()).Run() == nil &&
 			exec.Command(p, "domain", name, "~.").Run() == nil {
 			exec.Command(p, "default-route", name, "true").Run()
