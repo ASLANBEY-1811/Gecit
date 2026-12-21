@@ -281,4 +281,8 @@ jobs:
             | **macOS** | `Gecit-…-macOS.dmg` → Geçit'i Uygulamalar'a sürükleyin. İlk açılışta sağ tık → **Aç** |
             | **Android** | `Gecit-…-android.apk` → telefonda açın ("bilinmeyen kaynaklar" izni isteyebilir) |
             | **iPhone** | `…-iOS-imzasiz-unsigned.ipa` yalnızca geliştiriciler içindir; kurulum için Apple Developer hesabıyla imzalanmalıdır |
-            | **Sunucu (Linux)** | `gecit-…-linux-amd64.tar.gz` → `sudo ./install-server.sh SUNUCU_IP` |
+            | **Sunucu (Linux)** | Tek komut: `curl -fsSL https://raw.githubusercontent.com/ASLANBEY-1811/Gecit/main/install.sh \| sudo sh` — ilk cihazın QR kodu terminalde çıkar |
+            | **Hesaplar (Tailscale gibi)** | `… \| sudo sh -s -- --accounts` → web konsolu; uygulamada **Hesapla giriş yap** |
+            | **Bölgesel aktarıcı** | Başka bir VPS'te: `… \| sudo sh -s -- --relay Frankfurt` |
+
+            Tüm dosyaların SHA256 özetleri `SHA256SUMS` içindedir. Ayrıntılar: README.
