@@ -10,11 +10,15 @@ final class VPNManager: ObservableObject {
     @Published var profile: Profile?
     @Published var message: String?
     @Published var connectedSince: Date?
+    @Published var transport: String? // "udp" | "tls" (tünel eklentisinden)
     private var manager: NETunnelProviderManager?
     private var observer: NSObjectProtocol?
 
     init() {
         Task { await load() }
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.pollTransport() }
+        }
         observer = NotificationCenter.default.addObserver(forName: .NEVPNStatusDidChange, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
@@ -29,6 +33,14 @@ final class VPNManager: ObservableObject {
             profile = prof
         }
         refresh()
+    }
+
+    private func pollTransport() {
+        guard status == .connected, let session = manager?.connection as? NETunnelProviderSession else { transport = nil; return }
+        try? session.sendProviderMessage(Data("transport".utf8)) { [weak self] data in
+            let t = data.map { String(decoding: $0, as: UTF8.self) }
+            Task { @MainActor in self?.transport = t }
+        }
     }
 
     private func refresh() {

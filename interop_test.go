@@ -38,7 +38,7 @@ func TestInteropServer(t *testing.T) {
 	for !got {
 		select {
 		case p := <-env.dev.out:
-			if bytes.Contains(p, []byte("kotlin-udp")) {
+			if bytes.Contains(p, []byte("kotlin-udp")) || bytes.Contains(p, []byte("swift-udp")) {
 				udp, _, _ := env.srv.mesh.vpn.stats(netipMust("10.8.0.2"))
 				if !udp {
 					t.Fatal("paket geldi ama UDP oturumu yok (TLS'ten gelmiş)")

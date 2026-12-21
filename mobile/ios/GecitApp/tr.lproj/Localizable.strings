@@ -12,3 +12,5 @@
 "full_tunnel" = "Tüm trafik VPN'den";
 "profile_label" = "Profil: %@";
 "change" = "Bağlantıyı değiştir";
+"via_udp" = "Hızlı yol: UDP (kuantum sonrası)";
+"via_tls" = "TLS (HTTPS görünümlü)";

@@ -66,6 +66,9 @@ struct ContentView: View {
 
                 if vpn.status == .connected, let since = vpn.connectedSince {
                     Text(since, style: .timer).font(.title2.monospacedDigit().weight(.semibold))
+                    if let t = vpn.transport {
+                        Text(LocalizedStringKey(t == "udp" ? "via_udp" : "via_tls")).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
 
                 if let p = vpn.profile {

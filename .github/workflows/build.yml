@@ -111,6 +111,10 @@ jobs:
           (cd cli && zip -qr "../dist/gecit-$V-macos-komut-satiri-cli.zip" .)
       - name: iOS derleme denetimi / compile check (imzasız / unsigned)
         run: |
+          # En yeni Xcode (26+: CryptoKit ML-KEM ile UDP hızlı yol derlenir)
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$X" ] && sudo xcode-select -s "$X"
+          xcodebuild -version; swiftc --version 2>&1 | head -1
           brew install xcodegen
           cd mobile/ios && xcodegen generate
           xcodebuild -project Gecit.xcodeproj -scheme Gecit -configuration Release -sdk iphoneos \
@@ -124,6 +128,29 @@ jobs:
         shell: bash
       - uses: actions/upload-artifact@v4
         with: { name: macos-ios, path: dist/* }
+
+  ios-interop:
+    name: iPhone protokol uyumu (Swift <-> Go)
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "${{ env.GO_VERSION }}" }
+      - name: Swift hızlı yolu gerçek Go sunucusuna karşı
+        run: |
+          sw_vers; swiftc --version 2>&1 | head -1
+          go test -c -o /tmp/gecit.test .
+          swiftc -O mobile/ios/Shared/Profile.swift mobile/ios/GecitTunnel/FastPath.swift mobile/ios/interop/main.swift -o /tmp/swift-interop
+          mkdir -p /tmp/io
+          GECIT_INTEROP=/tmp/io /tmp/gecit.test -test.run '^TestInteropServer$' -test.v > /tmp/io/go.log 2>&1 &
+          GO=$!
+          for i in $(seq 1 30); do [ -f /tmp/io/uri ] && break; sleep 1; done
+          set +e
+          /tmp/swift-interop /tmp/io/uri /tmp/io/done; SW=$?
+          wait $GO; GORC=$?
+          tail -8 /tmp/io/go.log
+          [ $SW -eq 0 ] && [ $GORC -eq 0 ]
 
   android:
     name: Android (.apk)
@@ -190,7 +217,7 @@ jobs:
   release:
     name: Sürüm yayınla / publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows, macos, android, android-interop]
+    needs: [linux, windows, macos, android, android-interop, ios-interop]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

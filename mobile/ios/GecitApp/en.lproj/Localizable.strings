@@ -12,3 +12,5 @@
 "full_tunnel" = "All traffic through VPN";
 "profile_label" = "Profile: %@";
 "change" = "Change link";
+"via_udp" = "Fast path: UDP (post-quantum)";
+"via_tls" = "TLS (HTTPS-looking)";
