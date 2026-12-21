@@ -286,15 +286,27 @@ func cleanupStaleNRPT() {
 	powershell(`Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.Comment -eq 'Gecit' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue`)
 }
 
-func platDNS(d TunDev, dns netip.Addr) (func(), error) {
-	if err := run("netsh", "interface", "ipv4", "set", "dnsservers", "name="+d.Name(), "source=static",
-		"address="+dns.String(), "register=none", "validate=no"); err != nil {
-		return nil, err
+func platDNS(d TunDev, dns netip.Addr, domain string, all bool) (func(), error) {
+	ns := "." // tüm sorgular
+	if !all {
+		ns = "." + domain // yalnızca .gecit
 	}
-	// NRPT kuralı: Windows'un diğer arayüzlerin DNS'ine de sormasını (DNS sızıntısı) engeller.
-	if _, err := powershell(`Add-DnsClientNrptRule -Namespace '.' -NameServers '` + dns.String() + `' -Comment 'Gecit' -ErrorAction Stop`); err != nil {
+	if all {
+		if err := run("netsh", "interface", "ipv4", "set", "dnsservers", "name="+d.Name(), "source=static",
+			"address="+dns.String(), "register=none", "validate=no"); err != nil {
+			return nil, err
+		}
+	}
+	// NRPT kuralı: ilgili adların yalnızca tünel DNS'ine sorulmasını sağlar (sızıntıyı da önler).
+	if _, err := powershell(`Add-DnsClientNrptRule -Namespace '` + ns + `' -NameServers '` + dns.String() + `' -Comment 'Gecit' -ErrorAction Stop`); err != nil {
+		if !all {
+			return nil, err
+		}
 		log.Printf("uyarı: NRPT kuralı eklenemedi, DNS sızıntısı olabilir: %v", err)
 		return func() {}, nil
+	}
+	if all && domain != "" {
+		powershell(`Add-DnsClientNrptRule -Namespace '.` + domain + `' -NameServers '` + dns.String() + `' -Comment 'Gecit' -ErrorAction SilentlyContinue`)
 	}
 	run("ipconfig", "/flushdns")
 	return func() { cleanupStaleNRPT(); run("ipconfig", "/flushdns") }, nil
@@ -337,4 +349,8 @@ func errorBox(title, msg string) {
 	t, _ := syscall.UTF16PtrFromString(title)
 	m, _ := syscall.UTF16PtrFromString(msg)
 	syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), 0x10)
+}
+
+func platExitNode(dev TunDev, subnet netip.Prefix) (func(), error) {
+	return nil, errors.New("çıkış noktası şimdilik yalnızca Linux'ta / exit node is Linux-only for now")
 }

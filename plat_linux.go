@@ -3,12 +3,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -35,22 +37,37 @@ func platBypass(server netip.Addr) (func(), error) {
 	return func() { delRoute(r) }, nil
 }
 
-func platDNS(d TunDev, dns netip.Addr) (func(), error) {
+// platDNS: all=true ise tüm sorgular, değilse yalnızca domain altındaki adlar dns'e gider.
+func platDNS(d TunDev, dns netip.Addr, domain string, all bool) (func(), error) {
 	name := d.Name()
 	// GECIT_DNS=file: systemd-resolved'ı atla, doğrudan /etc/resolv.conf kullan.
 	if p, err := exec.LookPath("resolvectl"); err == nil && os.Getenv("GECIT_DNS") != "file" {
+		doms := []string{}
+		if all {
+			doms = append(doms, "~.")
+		}
+		if domain != "" {
+			doms = append(doms, "~"+domain, domain) // yönlendirme + kısa ad araması
+		}
 		if exec.Command(p, "dns", name, dns.String()).Run() == nil &&
-			exec.Command(p, "domain", name, "~.").Run() == nil {
-			exec.Command(p, "default-route", name, "true").Run()
+			exec.Command(p, append([]string{"domain", name}, doms...)...).Run() == nil {
+			exec.Command(p, "default-route", name, strconv.FormatBool(all)).Run()
 			return func() {}, nil // arayüz kapanınca kendiliğinden temizlenir
 		}
+	}
+	if !all {
+		return nil, errors.New("systemd-resolved olmadan yalnızca .gecit adları yönlendirilemez; tam tüneli açın veya resolvectl kurun")
 	}
 	const rc = "/etc/resolv.conf"
 	old, err := os.ReadFile(rc)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(rc, []byte("# Geçit VPN tarafından ayarlandı / set by Gecit VPN\nnameserver "+dns.String()+"\n"), 0o644); err != nil {
+	conf := "# Geçit VPN tarafından ayarlandı / set by Gecit VPN\nnameserver " + dns.String() + "\n"
+	if domain != "" {
+		conf += "search " + domain + "\n"
+	}
+	if err := os.WriteFile(rc, []byte(conf), 0o644); err != nil {
 		return nil, err
 	}
 	return func() { os.WriteFile(rc, old, 0o644) }, nil
@@ -102,4 +119,34 @@ func platBindPhysical(c *net.UDPConn) error {
 		return err
 	}
 	return serr
+}
+
+// platExitNode: bu cihazı mesh eşleri için internet çıkış noktası yapar
+// (IP yönlendirme + NAT). Geri alma işlevi döner.
+func platExitNode(dev TunDev, subnet netip.Prefix) (func(), error) {
+	if _, err := exec.LookPath("iptables"); err != nil {
+		return nil, errors.New("çıkış noktası için iptables gerekli")
+	}
+	_, phys, err := defaultRoute()
+	if err != nil {
+		return nil, err
+	}
+	cl := &cleanup{}
+	old := sysctlSet("/proc/sys/net/ipv4/ip_forward", "1")
+	cl.add(func() { sysctlSet("/proc/sys/net/ipv4/ip_forward", old) })
+	rules := [][]string{
+		{"nat", "POSTROUTING", "-s", subnet.String(), "-o", phys, "-j", "MASQUERADE"},
+		{"filter", "FORWARD", "-i", dev.Name(), "-o", phys, "-j", "ACCEPT"},
+		{"filter", "FORWARD", "-i", phys, "-o", dev.Name(), "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"},
+		{"mangle", "FORWARD", "-o", dev.Name(), "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu"},
+	}
+	for _, r := range rules {
+		undo, err := iptRule(r[0], r[1:]...)
+		if err != nil {
+			cl.run()
+			return nil, err
+		}
+		cl.add(undo)
+	}
+	return cl.run, nil
 }

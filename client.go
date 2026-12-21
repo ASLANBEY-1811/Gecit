@@ -21,6 +21,7 @@ type tunnelInfo struct {
 	Gateway netip.Addr
 	MTU     int
 	DNS     netip.Addr
+	Domain  string // MagicDNS alanı (ör. "gecit"); boşsa yok
 	Routes  []netip.Prefix
 }
 
@@ -93,6 +94,9 @@ func dialTunnel(ctx context.Context, addr string, cfg *ClientConfig) (net.Conn, 
 	}
 	info.Gateway, _ = netip.ParseAddr(resp.Header.Get("X-Tunnel-Gateway"))
 	info.DNS, _ = netip.ParseAddr(resp.Header.Get("X-Tunnel-DNS"))
+	if d := strings.ToLower(strings.TrimSpace(resp.Header.Get("X-Tunnel-Domain"))); validName.MatchString(d) {
+		info.Domain = d
+	}
 	info.MTU, _ = strconv.Atoi(resp.Header.Get("X-Tunnel-MTU"))
 	if info.MTU < 576 || info.MTU > 9000 {
 		info.MTU = 1400

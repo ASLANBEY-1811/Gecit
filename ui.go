@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -229,7 +230,25 @@ func (u *uiServer) api(w http.ResponseWriter, r *http.Request) {
 				if v, ok := boolean("block_ipv6"); ok {
 					c.BlockIPv6 = v
 				}
+				if v, ok := boolean("offer_exit"); ok {
+					c.OfferExit = v
+				}
 				err = u.profiles.Save(name, c)
+			}
+			res = map[string]bool{"ok": err == nil}
+		case "exit":
+			// Çıkış noktasını anında değiştir ve profile kaydet.
+			st := u.eng.Status()
+			name := str("name")
+			var c ClientConfig
+			if c, err = u.profiles.Get(st.Profile); err == nil {
+				c.ExitNode = name
+				if name != "" {
+					c.FullTunnel = true // çıkış noktası tam tünel gerektirir
+				}
+				if err = u.profiles.Save(st.Profile, c); err == nil {
+					u.eng.SetExit(name)
+				}
 			}
 			res = map[string]bool{"ok": err == nil}
 		case "profile/delete":
@@ -281,12 +300,12 @@ func (u *uiServer) api(w http.ResponseWriter, r *http.Request) {
 		case "users/add":
 			var cc ClientConfig
 			if cc, err = st.AddUser(str("name")); err == nil {
-				res = map[string]any{"uri": clientURI(cc), "config": cc}
+				res = map[string]any{"uri": clientURI(cc), "qr": qrDataURI(clientURI(cc))}
 			}
 		case "users/reset":
 			var cc ClientConfig
 			if cc, err = st.ResetToken(str("name")); err == nil {
-				res = map[string]any{"uri": clientURI(cc), "config": cc}
+				res = map[string]any{"uri": clientURI(cc), "qr": qrDataURI(clientURI(cc))}
 			}
 		case "users/disable":
 			v, _ := boolean("disabled")
@@ -382,4 +401,13 @@ func giveToUser(paths ...string) {
 	for _, p := range paths {
 		os.Chown(p, uid, gid)
 	}
+}
+
+// qrDataURI: bağlantı adresinin QR kodunu <img> için data: URI olarak döner.
+func qrDataURI(text string) string {
+	q, err := EncodeQR(text, qrM)
+	if err != nil {
+		return ""
+	}
+	return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(q.SVG("#0C182D", "#FFFFFF")))
 }

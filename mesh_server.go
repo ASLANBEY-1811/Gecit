@@ -38,6 +38,7 @@ type MeshPeer struct {
 	IP        string   `json:"ip"`
 	Key       string   `json:"key"` // base64 X25519 açık anahtar
 	Endpoints []string `json:"endpoints"`
+	Exit      bool     `json:"exit,omitempty"` // internet çıkış noktası olarak kullanılabilir
 }
 
 type meshMsg struct {
@@ -50,6 +51,7 @@ type meshMsg struct {
 }
 
 type meshNode struct {
+	exit    bool
 	name    string
 	ip      netip.Addr
 	pub     string
@@ -125,7 +127,7 @@ func (m *meshCoord) peersFor(self *meshNode) []MeshPeer {
 		if n == self {
 			continue
 		}
-		out = append(out, MeshPeer{Name: n.name, IP: n.ip.String(), Key: n.pub, Endpoints: n.endpoints()})
+		out = append(out, MeshPeer{Name: n.name, IP: n.ip.String(), Key: n.pub, Endpoints: n.endpoints(), Exit: n.exit})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -157,6 +159,7 @@ func (m *meshCoord) handleControl(c net.Conn, req *http.Request, u User) {
 	}
 	n := &meshNode{name: u.Name, ip: ip, pub: base64.StdEncoding.EncodeToString(key),
 		local: parseEndpoints(req.Header.Get("X-Mesh-Endpoints")), seen: time.Now(),
+		exit:   req.Header.Get("X-Mesh-Exit") == "1",
 		notify: make(chan struct{}, 1), conn: c}
 	rand.Read(n.id[:])
 	rand.Read(n.pingKey[:])
@@ -287,6 +290,7 @@ func (m *meshCoord) serveUDP(conn *net.UDPConn) {
 }
 
 type MeshNodeInfo struct {
+	Exit      bool      `json:"exit"`
 	Name      string    `json:"name"`
 	IP        string    `json:"ip"`
 	Endpoints []string  `json:"endpoints"`
@@ -298,7 +302,7 @@ func (m *meshCoord) Nodes() []MeshNodeInfo {
 	defer m.mu.Unlock()
 	out := []MeshNodeInfo{}
 	for _, n := range m.nodes {
-		out = append(out, MeshNodeInfo{n.name, n.ip.String(), n.endpoints(), n.seen})
+		out = append(out, MeshNodeInfo{n.exit, n.name, n.ip.String(), n.endpoints(), n.seen})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

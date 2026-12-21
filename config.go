@@ -40,6 +40,7 @@ type ServerConfig struct {
 	Key          string   `json:"key"`
 	Subnet       string   `json:"subnet"`
 	DNS          string   `json:"dns"`
+	MagicDNS     *bool    `json:"magic_dns,omitempty"` // cihaz adları (ad.gecit); varsayılan açık
 	MTU          int      `json:"mtu"`
 	TunName      string   `json:"tun_name"`
 	NAT          bool     `json:"nat"`
@@ -56,10 +57,12 @@ type ClientConfig struct {
 	SNI        string   `json:"sni"`
 	PinSHA256  string   `json:"pin_sha256"`
 	Token      string   `json:"token"`
-	FullTunnel bool     `json:"full_tunnel"`        // tüm trafiği VPN'den geçir
-	Mesh       bool     `json:"mesh"`               // cihazlar arası doğrudan (P2P) bağlantı
-	MeshKey    string   `json:"mesh_key,omitempty"` // X25519 özel anahtar (otomatik üretilir)
-	Routes     []string `json:"routes,omitempty"`   // full_tunnel=false ise yalnızca bunlar
+	FullTunnel bool     `json:"full_tunnel"`          // tüm trafiği VPN'den geçir
+	Mesh       bool     `json:"mesh"`                 // cihazlar arası doğrudan (P2P) bağlantı
+	MeshKey    string   `json:"mesh_key,omitempty"`   // X25519 özel anahtar (otomatik üretilir)
+	ExitNode   string   `json:"exit_node,omitempty"`  // internete bu mesh cihazı üzerinden çık
+	OfferExit  bool     `json:"offer_exit,omitempty"` // bu cihazı çıkış noktası yap (yalnızca Linux)
+	Routes     []string `json:"routes,omitempty"`     // full_tunnel=false ise yalnızca bunlar
 	SetDNS     bool     `json:"set_dns"`
 	BlockIPv6  bool     `json:"block_ipv6"` // IPv6 sızıntısını engelle
 	TunName    string   `json:"tun_name"`
@@ -334,6 +337,10 @@ func readCertPin(certPath string) (string, error) {
 	return certPin(blk.Bytes), nil
 }
 
+var yes = true
+
+func (c *ServerConfig) magicDNS() bool { return c.MagicDNS == nil || *c.MagicDNS }
+
 func cmdInit(dir, sni, listen, subnet, public string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -358,7 +365,7 @@ func cmdInit(dir, sni, listen, subnet, public string) error {
 	}
 	c := ServerConfig{
 		Listen: listen, PublicAddr: public, SNI: sni, Cert: "server.crt", Key: "server.key",
-		Subnet: subnet, DNS: "1.1.1.1", MTU: 1400, TunName: "gecit0", NAT: true,
+		Subnet: subnet, DNS: "1.1.1.1", MagicDNS: &yes, MTU: 1400, TunName: "gecit0", NAT: true,
 		MeshUDP: ":" + port, AdminListen: "127.0.0.1:7778", Users: []User{},
 	}
 	if err := saveJSON(cfgPath, c, 0o600); err != nil {

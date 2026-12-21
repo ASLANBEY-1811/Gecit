@@ -17,7 +17,7 @@ nx(){ local n=$1; shift; nsenter --net=$NS/$n "$@"; }
 cleanup(){
   kill $(jobs -p) 2>/dev/null; sleep 1
   for n in srv cla clb net; do umount $NS/g$n 2>/dev/null; rm -f $NS/g$n; done
-  rm -rf $W
+  [ -n "${KEEP:-}" ] && echo "günlükler / logs: $W" || rm -rf $W
 }
 trap cleanup EXIT
 for n in srv cla clb net; do touch $NS/g$n; unshare --net=$NS/g$n true; nx g$n $NT up lo; done
@@ -60,7 +60,7 @@ r=$(nx gcla curl -s -m 5 http://198.51.100.2/)
 nx gcla $NT show | grep -q "gecit0" && ok "gecit0 arayüzü var" || bad "arayüz yok"
 nx gcla cat /proc/net/route | awk '$1=="gecit0" && $2=="00000000" && $8=="00000080"' | grep -q . && ok "0.0.0.0/1 rotası" || bad "0/1 rotası yok"
 nx gcla cat /proc/net/route | awk '$2=="0164A8C0" && $8=="FFFFFFFF"' | grep -q . && ok "sunucuya istisna rotası (bypass)" || bad "bypass yok"
-grep -q "nameserver 1.1.1.1" $W/resolv.conf && ok "DNS tünel DNS'ine ayarlandı" || bad "DNS ayarlanmadı: $(cat $W/resolv.conf)"
+grep -q "nameserver 10.8.0.1" $W/resolv.conf && ok "DNS tünel DNS'ine (MagicDNS) ayarlandı" || bad "DNS ayarlanmadı: $(cat $W/resolv.conf)"
 # büyük dosya
 head -c 3000000 /dev/urandom > $W/www/big.bin
 s=$(nx gcla curl -s -m 20 http://198.51.100.2/big.bin | sha256sum | cut -c1-16); e=$(sha256sum < $W/www/big.bin | cut -c1-16)
@@ -92,6 +92,21 @@ import socket;s=socket.create_connection(('10.8.0.3',9000),3);print(s.recv(100).
 [ "$r" = "beta-cevap:10.8.0.2" ] && ok "alfa -> beta TCP (mesh IP'leri üzerinden)" || bad "mesh TCP: '$r'"
 echo "  sunucu günlüğü: $(grep -c 'joined' $W/srv.log) mesh katılımı"
 
+echo "== MagicDNS (cihaz adları)"
+cat > $W/dnsq.py <<'P'
+import socket,struct,sys
+name=sys.argv[1]; q=b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00'
+for l in name.split('.'): q+=bytes([len(l)])+l.encode()
+q+=b'\x00\x00\x01\x00\x01'
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(3); s.sendto(q,('10.8.0.1',53)); r,_=s.recvfrom(512)
+rc=r[3]&15; an=struct.unpack('>H',r[6:8])[0]
+print(socket.inet_ntoa(r[-4:]) if rc==0 and an else ('NXDOMAIN' if rc==3 else 'rc%d'%rc))
+P
+r=$(nx gcla python3 $W/dnsq.py beta.gecit); [ "$r" = "10.8.0.3" ] && ok "beta.gecit -> 10.8.0.3" || bad "MagicDNS beta: '$r'"
+r=$(nx gclb python3 $W/dnsq.py sunucu.gecit); [ "$r" = "10.8.0.1" ] && ok "sunucu.gecit -> 10.8.0.1 (bölünmüş tünelden)" || bad "MagicDNS sunucu: '$r'"
+r=$(nx gcla python3 $W/dnsq.py yok.gecit); [ "$r" = "NXDOMAIN" ] && ok "bilinmeyen ad NXDOMAIN" || bad "NXDOMAIN: '$r'"
+grep -q "search gecit" $W/resolv.conf && ok "kısa ad araması (search gecit) ayarlandı" || bad "search yok: $(cat $W/resolv.conf)"
+
 echo "== P2P engelli: sunucu üzerinden aktarma / relay fallback"
 pkill -INT -f "gecit connect"; sleep 1.5
 nsenter --net=$NS/gsrv iptables -I FORWARD -p udp -s 192.168.100.0/24 -d 192.168.100.0/24 -j DROP
@@ -107,6 +122,39 @@ import socket;s=socket.create_connection(('10.8.0.3',9001),5);print(s.recv(100).
 [ "$r" = "relay-ok" ] && ok "P2P yokken trafik sunucu üzerinden akıyor" || bad "aktarma çalışmadı: '$r'"
 grep -q "direct link" $W/a2.log && bad "UDP engelliyken doğrudan bağlantı raporlandı" || ok "UDP engelliyken doğrudan bağlantı yok (beklenen)"
 nsenter --net=$NS/gsrv iptables -D FORWARD -p udp -s 192.168.100.0/24 -d 192.168.100.0/24 -j DROP
+
+echo "== exit node: internete beta üzerinden çıkış"
+pkill -INT -f "gecit connect"; sleep 1.5
+nx gnet $NT route 192.168.100.128/25 198.51.100.1   # beta'nın kendi internet erişimi
+cat > $W/ipecho.py <<'P'
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        b=self.client_address[0].encode(); self.send_response(200); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b)
+    def log_message(self,*a): pass
+http.server.HTTPServer(('198.51.100.2',8080),H).serve_forever()
+P
+(exec nsenter --net=$NS/gnet python3 $W/ipecho.py) &
+python3 - "$W/srv/beta.json" "$W/srv/alfa.json" <<'P'
+import json,sys
+b=json.load(open(sys.argv[1])); b.update(full_tunnel=False, mesh=True, offer_exit=True, set_dns=False); json.dump(b,open(sys.argv[1],"w"))
+a=json.load(open(sys.argv[2])); a.update(full_tunnel=True, mesh=True, exit_node="beta"); json.dump(a,open(sys.argv[2],"w"))
+P
+nsenter --net=$NS/gclb env GECIT_HOME=$W/b $BIN connect -config $W/srv/beta.json > $W/b3.log 2>&1 &
+sleep 1
+nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_DNS=file GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a3.log 2>&1 &
+for i in $(seq 1 40); do grep -q "direct link" $W/a3.log && break; sleep 0.3; done
+sleep 1
+grep -q "exit node" $W/b3.log && ok "beta çıkış noktası oldu" || bad "beta çıkış noktası değil: $(grep -i exit $W/b3.log)"
+r=$(nx gcla curl -s -m 5 http://198.51.100.2:8080/)
+[ "$r" = "192.168.100.130" ] && ok "alfa internete beta üzerinden çıkıyor (görünen IP $r)" || bad "exit node: görünen IP '$r' (beklenen 192.168.100.130)"
+r=$(nx gclb curl -s -m 3 http://198.51.100.2:8080/)
+[ "$r" = "192.168.100.130" ] && ok "beta kendi internetini kullanmaya devam ediyor" || bad "beta interneti: '$r'"
+# Güvenlik: alfa, beta üzerinden özel ağlara (ör. sunucunun 192.168.100.1'i) çıkamamalı
+python3 - "$W/srv/alfa.json" <<'P'
+import json,sys
+a=json.load(open(sys.argv[1])); a.update(exit_node=""); json.dump(a,open(sys.argv[1],"w"))
+P
 
 echo "== güvenlik / security"
 # Yanlış token

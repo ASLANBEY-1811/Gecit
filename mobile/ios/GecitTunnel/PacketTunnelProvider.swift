@@ -141,7 +141,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard p.count == 2, let b = Int(p[1]) else { return nil }
             return (String(p[0]), b)
         }
-        connected(ip: ip, bits: bits, mtu: mtu, dns: h["x-tunnel-dns"], routes: routes)
+        let domain = h["x-tunnel-domain"]?.lowercased()
+        connected(ip: ip, bits: bits, mtu: mtu, dns: h["x-tunnel-dns"], domain: domain, routes: routes)
         return true
     }
 
@@ -150,7 +151,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         return "\(m >> 24 & 255).\(m >> 16 & 255).\(m >> 8 & 255).\(m & 255)"
     }
 
-    private func connected(ip: String, bits: Int, mtu: Int, dns: String?, routes: [(String, Int)]) {
+    private func connected(ip: String, bits: Int, mtu: Int, dns: String?, domain: String?, routes: [(String, Int)]) {
         backoff = 1
         startKeepalive()
         if settingsApplied { reasserting = false; return }
@@ -165,11 +166,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let v6 = NEIPv6Settings(addresses: ["fd67:6563:6974::2"], networkPrefixLengths: [64])
             v6.includedRoutes = [.default()]
             s.ipv6Settings = v6
-            if let dns, !dns.isEmpty {
-                let d = NEDNSSettings(servers: [dns])
+        }
+        // DNS: tam tünelde tüm sorgular; değilse yalnızca MagicDNS adları (ör. ev-pc.gecit).
+        if let dns, !dns.isEmpty, profile.fullTunnel || domain != nil {
+            let d = NEDNSSettings(servers: [dns])
+            if profile.fullTunnel {
                 d.matchDomains = [""]
-                s.dnsSettings = d
+            } else if let domain {
+                d.matchDomains = [domain]
             }
+            if let domain { d.searchDomains = [domain] }
+            s.dnsSettings = d
         }
         s.mtu = NSNumber(value: mtu)
         setTunnelNetworkSettings(s) { [weak self] err in

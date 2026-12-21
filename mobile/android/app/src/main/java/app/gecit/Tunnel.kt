@@ -23,6 +23,7 @@ class PinException(msg: String) : IOException(msg)
 data class TunnelInfo(
     val address: String, val prefix: Int, val gateway: String,
     val mtu: Int, val dns: String?, val routes: List<Pair<String, Int>>,
+    val domain: String? = null, // MagicDNS alanı (ör. "gecit")
 )
 
 /**
@@ -122,7 +123,8 @@ class TunnelConnection(private val socket: SSLSocket, val info: TunnelInfo, priv
             val mtu = headers["x-tunnel-mtu"]?.toIntOrNull()?.takeIf { it in 576..9000 } ?: 1400
             s.soTimeout = 75_000
             return TunnelConnection(s, TunnelInfo(ip, bits, headers["x-tunnel-gateway"] ?: "",
-                mtu, headers["x-tunnel-dns"], routes), input)
+                mtu, headers["x-tunnel-dns"], routes,
+                headers["x-tunnel-domain"]?.lowercase()?.takeIf { d -> d.matches(Regex("[a-z0-9][a-z0-9.-]{0,31}")) }), input)
         }
     }
 }

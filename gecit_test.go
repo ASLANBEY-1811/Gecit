@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -440,6 +441,12 @@ func TestMeshDirect(t *testing.T) {
 	b, _ := kp.encrypt(ipPacket("10.8.0.77", "10.8.0.2", "spoof"))
 	mb.send(b, netip.MustParseAddrPort(ma.conn.LocalAddr().String()))
 	noPkt(t, da.out, "spoof")
+	// Eş, çıkış noktası olmayan bir cihaz üzerinden başka hedeflere (yerel ağ, internet) gidemez
+	for _, dst := range []string{"192.168.1.1", "8.8.8.8", "10.8.0.9"} {
+		b, _ := kp.encrypt(ipPacket("10.8.0.3", dst, "sizma-"+dst))
+		mb.send(b, netip.MustParseAddrPort(ma.conn.LocalAddr().String()))
+		noPkt(t, da.out, "sizma-"+dst)
+	}
 	// Mesh olmayan hedefe TrySend yapılmaz (sunucu tüneline gider)
 	if ma.TrySend(ipPacket("10.8.0.2", "8.8.8.8", "dis")) {
 		t.Fatal("mesh dışı hedef doğrudan gönderildi")
@@ -558,5 +565,95 @@ func TestHandshakeLimit(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if _, _, _, err := dialTunnel(context.Background(), env.addr, &cc); err != nil {
 		t.Fatalf("sınır boşaldıktan sonra bağlanılamadı: %v", err)
+	}
+}
+
+// QR çıktısı OpenCV ile çözülerek doğrulanır (varsa); yoksa yapı denetlenir.
+func TestQREncode(t *testing.T) {
+	for _, s := range []string{"x", "HELLO", strings.Repeat("gecit://", 30)} {
+		q, err := EncodeQR(s, qrM)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.Size < 21 || !strings.HasPrefix(q.SVG("#000", "#fff"), "<svg") {
+			t.Fatal("geçersiz QR")
+		}
+	}
+	if _, err := EncodeQR(strings.Repeat("a", 3000), qrM); err == nil {
+		t.Fatal("çok uzun metin kabul edildi")
+	}
+	if dir := os.Getenv("GECIT_QR_OUT"); dir != "" {
+		for i, s := range []string{"A", "Merhaba Geçit!", clientURI(ClientConfig{Name: "telefon", Server: "203.0.113.10:443", SNI: "vpn.ornek.com",
+			PinSHA256: strings.Repeat("ab", 32), Token: randToken(), Mesh: true}), strings.Repeat("0123456789", 60)} {
+			q, _ := EncodeQR(s, qrM)
+			os.WriteFile(filepath.Join(dir, fmt.Sprintf("q%d.svg", i)), []byte(q.SVG("#000", "#fff")), 0o644)
+			os.WriteFile(filepath.Join(dir, fmt.Sprintf("q%d.txt", i)), []byte(s), 0o644)
+		}
+	}
+}
+
+func dnsQuery(name string, qtype uint16) []byte {
+	q := []byte{0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0}
+	for _, l := range strings.Split(name, ".") {
+		q = append(q, byte(len(l)))
+		q = append(q, l...)
+	}
+	return append(q, 0, byte(qtype>>8), byte(qtype), 0, 1)
+}
+
+func TestMagicDNS(t *testing.T) {
+	env := startServer(t)
+	env.store.AddUser("laptop")
+	env.store.AddUser("Ev-PC")
+	d := &dnsServer{srv: env.srv, subnet: netip.MustParsePrefix("10.8.0.0/24")}
+	check := func(name string, qtype uint16, rcode byte, ip string) {
+		t.Helper()
+		r := d.answerLocal(dnsQuery(name, qtype))
+		if r == nil {
+			t.Fatalf("%s: yanıt yok", name)
+		}
+		if r[0] != 0x12 || r[1] != 0x34 || r[2]&0x80 == 0 || r[3]&0x0F != rcode {
+			t.Fatalf("%s: başlık hatalı % x", name, r[:4])
+		}
+		an := binary.BigEndian.Uint16(r[6:8])
+		if ip == "" {
+			if an != 0 {
+				t.Fatalf("%s: yanıt beklenmiyordu", name)
+			}
+			return
+		}
+		if an != 1 || netip.AddrFrom4([4]byte(r[len(r)-4:])).String() != ip {
+			t.Fatalf("%s: IP %v", name, r[len(r)-4:])
+		}
+	}
+	check("laptop.gecit", 1, 0, "10.8.0.2")
+	check("ev-pc.gecit", 1, 0, "10.8.0.3") // büyük/küçük harf duyarsız
+	check("LAPTOP.GECIT", 1, 0, "10.8.0.2")
+	check("sunucu.gecit", 1, 0, "10.8.0.1")
+	check("laptop.gecit", 28, 0, "") // AAAA: NOERROR, boş
+	check("yok.gecit", 1, 3, "")     // NXDOMAIN
+	if d.answerLocal(dnsQuery("example.com", 1)) != nil {
+		t.Fatal("dış ad yerel yanıtlandı")
+	}
+	if d.answerLocal([]byte{1, 2, 3}) != nil || d.answerLocal(append(dnsQuery("a.gecit", 1)[:12], 0xC0, 0x0C)) != nil {
+		t.Fatal("bozuk sorgu yanıtlandı")
+	}
+	// Devre dışı kullanıcı çözülmemeli
+	env.store.SetDisabled("laptop", true)
+	check("laptop.gecit", 1, 3, "")
+
+	// İletme: sahte üst DNS
+	up, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	defer up.Close()
+	go func() {
+		b := make([]byte, 512)
+		n, a, _ := up.ReadFromUDP(b)
+		b[2] |= 0x80
+		up.WriteToUDP(b[:n], a)
+	}()
+	d.upstream = up.LocalAddr().String()
+	r, err := d.forward(dnsQuery("example.com", 1), "udp")
+	if err != nil || r[2]&0x80 == 0 {
+		t.Fatalf("iletme: %v", err)
 	}
 }

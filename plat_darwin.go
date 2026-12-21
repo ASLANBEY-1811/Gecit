@@ -183,13 +183,36 @@ func scutil(script string) error {
 
 const dnsKey = "State:/Network/Service/Gecit/DNS"
 
-func platDNS(d TunDev, dns netip.Addr) (func(), error) {
-	err := scutil("d.init\nd.add ServerAddresses * " + dns.String() + "\nd.add SupplementalMatchDomains * \"\"\nset " + dnsKey + "\nquit\n")
-	if err != nil {
-		return nil, err
+func platDNS(d TunDev, dns netip.Addr, domain string, all bool) (func(), error) {
+	var undo []func()
+	if all {
+		script := "d.init\nd.add ServerAddresses * " + dns.String() + "\nd.add SupplementalMatchDomains * \"\"\n"
+		if domain != "" {
+			script += "d.add SearchDomains * " + domain + "\n"
+		}
+		if err := scutil(script + "set " + dnsKey + "\nquit\n"); err != nil {
+			return nil, err
+		}
+		undo = append(undo, func() { scutil("remove " + dnsKey + "\nquit\n") })
+	}
+	if domain != "" {
+		// /etc/resolver/<alan>: macOS'un alan adına özel DNS yönlendirmesi
+		os.MkdirAll("/etc/resolver", 0o755)
+		f := "/etc/resolver/" + domain
+		if err := os.WriteFile(f, []byte("# Geçit\nnameserver "+dns.String()+"\n"), 0o644); err == nil {
+			undo = append(undo, func() { os.Remove(f) })
+		} else if !all {
+			return nil, err
+		}
 	}
 	exec.Command("dscacheutil", "-flushcache").Run()
-	return func() { scutil("remove " + dnsKey + "\nquit\n"); exec.Command("dscacheutil", "-flushcache").Run() }, nil
+	exec.Command("killall", "-HUP", "mDNSResponder").Run()
+	return func() {
+		for _, u := range undo {
+			u()
+		}
+		exec.Command("dscacheutil", "-flushcache").Run()
+	}, nil
 }
 
 func platBlockIPv6(d TunDev) (func(), error) {
@@ -223,4 +246,8 @@ func platBindPhysical(c *net.UDPConn) error {
 		serr = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, ipBoundIf, ifi.Index)
 	})
 	return serr
+}
+
+func platExitNode(dev TunDev, subnet netip.Prefix) (func(), error) {
+	return nil, errors.New("çıkış noktası şimdilik yalnızca Linux'ta / exit node is Linux-only for now")
 }

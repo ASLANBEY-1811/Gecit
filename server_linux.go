@@ -84,6 +84,15 @@ func runServer(cfgPath string) error {
 
 	srv := newServer(store, dev)
 
+	if cfg.magicDNS() {
+		if d, err := startDNS(srv, cfg.DNS); err != nil {
+			log.Printf("uyarı: MagicDNS başlatılamadı (%v); istemcilere %s verilecek", err, cfg.DNS)
+		} else {
+			cl.add(d.Close)
+			srv.dnsOn.Store(true)
+		}
+	}
+
 	if cfg.MeshUDP != "" {
 		ua, err := net.ResolveUDPAddr("udp4", cfg.MeshUDP)
 		if err != nil {

@@ -36,6 +36,7 @@ const (
 var errMeshDisabled = errors.New("mesh disabled")
 
 type meshPeer struct {
+	canExit   bool // eş kendini çıkış noktası olarak sunuyor
 	name      string
 	ip        netip.Addr
 	pub       []byte
@@ -71,7 +72,12 @@ type Mesh struct {
 	conn   *net.UDPConn
 	dev    Device
 	selfIP netip.Addr
-	server netip.Addr
+	subnet netip.Prefix // mesh/VPN iç ağı
+
+	advertiseExit atomic.Bool              // bu cihaz çıkış noktası (yalnızca Linux)
+	exitName      atomic.Pointer[string]   // kullanılacak çıkış noktasının adı
+	exitPeer      atomic.Pointer[meshPeer] // çözülmüş çıkış eşi
+	server        netip.Addr
 
 	mu       sync.RWMutex
 	peers    map[netip.Addr]*meshPeer
@@ -115,6 +121,7 @@ func newMesh(static *ecdh.PrivateKey, dev Device, selfIP, server netip.Addr, por
 		pendIdx: map[uint32]*meshPeer{}, ctx: ctx, cancel: cancel,
 		batch: newUDPBatch(conn, udpBatchSize)}
 	m.clock.Store(time.Now().UnixNano())
+	m.subnet = netip.PrefixFrom(selfIP, 24).Masked()
 	go m.recvLoop()
 	go m.timerLoop()
 	go func() { // kaba saat
@@ -209,8 +216,8 @@ func (m *Mesh) controlOnce(dial func(ctx context.Context) (net.Conn, error), tok
 		es[i] = e.String()
 	}
 	c.SetDeadline(time.Now().Add(handshakeTimeout))
-	fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAuthorization: Bearer %s\r\nX-Mesh-Key: %s\r\nX-Mesh-Endpoints: %s\r\n\r\n",
-		meshPath, host, token, base64.StdEncoding.EncodeToString(m.pub), joinComma(es))
+	fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAuthorization: Bearer %s\r\nX-Mesh-Key: %s\r\nX-Mesh-Endpoints: %s\r\nX-Mesh-Exit: %s\r\n\r\n",
+		meshPath, host, token, base64.StdEncoding.EncodeToString(m.pub), joinComma(es), map[bool]string{true: "1", false: "0"}[m.advertiseExit.Load()])
 	br := bufio.NewReader(c)
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
@@ -297,6 +304,7 @@ func (m *Mesh) setPeers(list []MeshPeer) {
 			m.peers[ip] = p
 			m.byKey[string(pub)] = p
 		}
+		p.canExit = mp.Exit
 		p.mu.Lock()
 		p.name = mp.Name
 		p.candidates = cands
@@ -308,6 +316,48 @@ func (m *Mesh) setPeers(list []MeshPeer) {
 			m.removePeerLocked(p)
 		}
 	}
+	m.resolveExitLocked()
+}
+
+// SetExit, internete hangi eş üzerinden çıkılacağını ayarlar ("" = sunucu).
+func (m *Mesh) SetExit(name string) {
+	m.exitName.Store(&name)
+	m.mu.Lock()
+	m.resolveExitLocked()
+	m.mu.Unlock()
+}
+
+func (m *Mesh) resolveExitLocked() {
+	var want string
+	if p := m.exitName.Load(); p != nil {
+		want = *p
+	}
+	var found *meshPeer
+	for _, p := range m.peers {
+		if want != "" && p.name == want && p.canExit {
+			found = p
+		}
+	}
+	m.exitPeer.Store(found)
+}
+
+// ExitStatus: seçili çıkış noktası ve şu an doğrudan kullanılıp kullanılmadığı.
+func (m *Mesh) ExitStatus() (name string, active bool) {
+	if p := m.exitName.Load(); p != nil {
+		name = *p
+	}
+	if p := m.exitPeer.Load(); p != nil {
+		p.mu.Lock()
+		active = p.directLocked(m.now())
+		p.mu.Unlock()
+	}
+	return
+}
+
+// publicDst: çıkış noktası üzerinden gidebilecek hedef (özel ağlar hariç).
+func publicDst(a netip.Addr) bool {
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !a.IsLoopback() && !a.IsLinkLocalUnicast() &&
+		!netip.MustParsePrefix("100.64.0.0/10").Contains(a)
 }
 
 func (m *Mesh) removePeerLocked(p *meshPeer) {
@@ -539,8 +589,15 @@ func (m *Mesh) handleData(pkt []byte, src netip.AddrPort, now time.Time) {
 	if len(plain) == 0 {
 		return // keepalive
 	}
-	if s, ok := ipv4Src(plain); !ok || s != p.ip {
-		return // eş yalnızca kendi IP'siyle gönderebilir
+	// Eş yalnızca kendi IP'siyle gönderebilir; seçili çıkış noktası ise internetten
+	// dönen cevapları (genel IP kaynaklı) da iletebilir.
+	if s, ok := ipv4Src(plain); !ok || (s != p.ip && !(p == m.exitPeer.Load() && publicDst(s))) {
+		return
+	}
+	// Hedef bu cihaz olmalı; ya da bu cihaz çıkış noktasıysa genel internet.
+	// (Eşlerin bu cihazın yerel ağına sızması engellenir.)
+	if d, _ := ipv4Dst(plain); d != m.selfIP && !(m.advertiseExit.Load() && publicDst(d)) {
+		return
 	}
 	p.rx.Add(uint64(len(plain)))
 	m.dev.Write(plain)
@@ -570,7 +627,13 @@ func (m *Mesh) TrySend(pkt []byte) bool {
 	p := m.peers[dst]
 	m.mu.RUnlock()
 	if p == nil {
-		return false
+		// İnternet hedefi: çıkış noktası seçiliyse ve doğrudan bağlıysa onun üzerinden.
+		if m.subnet.Contains(dst) || !publicDst(dst) {
+			return false
+		}
+		if p = m.exitPeer.Load(); p == nil {
+			return false
+		}
 	}
 	now := m.now()
 	p.mu.Lock()
@@ -707,6 +770,7 @@ func dedupAP(in []netip.AddrPort) []netip.AddrPort {
 // ---- durum ----
 
 type PeerStatus struct {
+	CanExit       bool      `json:"can_exit"`
 	Name          string    `json:"name"`
 	IP            string    `json:"ip"`
 	Direct        bool      `json:"direct"`
@@ -731,7 +795,7 @@ func (m *Mesh) Status() (online bool, public string, peers []PeerStatus) {
 	peers = []PeerStatus{}
 	for _, p := range list {
 		p.mu.Lock()
-		ps := PeerStatus{Name: p.name, IP: p.ip.String(), Direct: p.directLocked(now), LastHandshake: p.lastHandshake,
+		ps := PeerStatus{CanExit: p.canExit, Name: p.name, IP: p.ip.String(), Direct: p.directLocked(now), LastHandshake: p.lastHandshake,
 			RX: p.rx.Load(), TX: p.tx.Load()}
 		if ps.Direct {
 			ps.Endpoint = p.endpoint.String()

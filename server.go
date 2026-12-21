@@ -69,6 +69,7 @@ func (l *hsLimiter) release(ip netip.Addr) {
 
 type Server struct {
 	hs    hsLimiter
+	dnsOn atomic.Bool // MagicDNS tünel IP'sinde çalışıyor mu
 	store *ConfigStore
 	dev   Device
 	gw    netip.Prefix // sunucunun tünel adresi (ör. 10.8.0.1/24)
@@ -269,9 +270,13 @@ func (s *Server) handleTunnel(c net.Conn, br *bufio.Reader, u User) {
 
 	pfxBits := netip.MustParsePrefix(cfg.Subnet).Bits()
 	routes := append([]string{netip.MustParsePrefix(cfg.Subnet).Masked().String()}, cfg.PushRoutes...)
+	dns, domain := cfg.DNS, ""
+	if s.dnsOn.Load() {
+		dns, domain = s.gw.Addr().String(), "X-Tunnel-Domain: "+dnsDomain+"\r\n"
+	}
 	hdr := fmt.Sprintf("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
-		"X-Tunnel-Addr: %s/%d\r\nX-Tunnel-Gateway: %s\r\nX-Tunnel-MTU: %d\r\nX-Tunnel-DNS: %s\r\nX-Tunnel-Routes: %s\r\n\r\n",
-		ip, pfxBits, s.gw.Addr(), cfg.MTU, cfg.DNS, strings.Join(routes, ","))
+		"X-Tunnel-Addr: %s/%d\r\nX-Tunnel-Gateway: %s\r\nX-Tunnel-MTU: %d\r\nX-Tunnel-DNS: %s\r\n%sX-Tunnel-Routes: %s\r\n\r\n",
+		ip, pfxBits, s.gw.Addr(), cfg.MTU, dns, domain, strings.Join(routes, ","))
 	if _, err := fmt.Fprint(c, hdr); err != nil {
 		return
 	}

@@ -104,8 +104,10 @@ class GecitVpnService : VpnService() {
             b.addRoute("0.0.0.0", 0)
             // IPv6 sızıntısını önle: tüm IPv6 trafiğini tünele alıp düşür.
             b.addAddress("fd67:6563:6974::2", 64).addRoute("::", 0)
-            i.dns?.let { b.addDnsServer(it) }
         }
+        // DNS: tam tünelde tüm sorgular; MagicDNS varsa cihaz adları (ör. ev-pc.gecit) da çözülür.
+        if (p.fullTunnel || i.domain != null) i.dns?.let { b.addDnsServer(it) }
+        i.domain?.let { b.addSearchDomain(it) }
         b.addDisallowedApplication(packageName)
         b.setConfigureIntent(PendingIntent.getActivity(this, 0,
             Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))

@@ -101,9 +101,12 @@ type EngineStatus struct {
 }
 
 type MeshStatus struct {
-	Online bool         `json:"online"`
-	Public string       `json:"public,omitempty"`
-	Peers  []PeerStatus `json:"peers"`
+	Exit       string       `json:"exit,omitempty"` // seçili çıkış noktası
+	ExitActive bool         `json:"exit_active"`    // şu an onun üzerinden mi çıkılıyor
+	Offering   bool         `json:"offering_exit"`  // bu cihaz çıkış noktası mı
+	Online     bool         `json:"online"`
+	Public     string       `json:"public,omitempty"`
+	Peers      []PeerStatus `json:"peers"`
 }
 
 type Engine struct {
@@ -139,7 +142,8 @@ func (e *Engine) Status() EngineStatus {
 	e.mu.Unlock()
 	if m := e.mesh.Load(); m != nil {
 		on, pub, peers := m.Status()
-		st.Mesh = &MeshStatus{Online: on, Public: pub, Peers: peers}
+		ex, act := m.ExitStatus()
+		st.Mesh = &MeshStatus{Online: on, Public: pub, Peers: peers, Exit: ex, ExitActive: act, Offering: m.advertiseExit.Load()}
 	}
 	return st
 }
@@ -182,6 +186,13 @@ func (e *Engine) Connect(profile string, cfg ClientConfig, save func(ClientConfi
 		}
 	}()
 	return nil
+}
+
+// SetExit, bağlantıyı kesmeden çıkış noktasını değiştirir.
+func (e *Engine) SetExit(name string) {
+	if m := e.mesh.Load(); m != nil {
+		m.SetExit(name)
+	}
 }
 
 func (e *Engine) Disconnect() {
@@ -286,6 +297,24 @@ func (e *Engine) startMesh(cfg *ClientConfig, info *tunnelInfo, server netip.Add
 	if err != nil {
 		return err
 	}
+	m.subnet = info.Addr.Masked()
+	if cfg.OfferExit {
+		if cfg.FullTunnel {
+			log.Printf("uyarı: çıkış noktası olmak için 'Tüm trafik VPN'den' kapalı olmalı / disable full tunnel to offer exit")
+		} else if dev, ok := dev.(TunDev); ok {
+			if undo, err := platExitNode(dev, info.Addr.Masked()); err != nil {
+				log.Printf("uyarı: çıkış noktası açılamadı / exit node failed: %v", err)
+			} else {
+				m.advertiseExit.Store(true)
+				cl.add(undo)
+				log.Printf("bu cihaz çıkış noktası / this device is an exit node")
+			}
+		}
+	}
+	if cfg.ExitNode != "" && cfg.FullTunnel {
+		m.SetExit(cfg.ExitNode)
+		log.Printf("internet çıkışı / exit node: %s", cfg.ExitNode)
+	}
 	if cfg.FullTunnel {
 		// Mesh UDP'si tünele girmesin: soketi fiziksel arayüze bağla.
 		if err := platBindPhysical(m.conn); err != nil {
@@ -344,12 +373,18 @@ func setupClientNet(cfg *ClientConfig, info *tunnelInfo, server netip.AddrPort, 
 			cl.add(undo)
 		}
 	}
-	if cfg.SetDNS && cfg.FullTunnel && info.DNS.IsValid() {
-		if undo, err := platDNS(dev, info.DNS); err != nil {
+	// Tam tünel: tüm DNS sorguları tünelden. Bölünmüş tünel: yalnızca .gecit adları.
+	all := cfg.SetDNS && cfg.FullTunnel
+	if info.DNS.IsValid() && (all || info.Domain != "") {
+		if undo, err := platDNS(dev, info.DNS, info.Domain, all); err != nil {
 			log.Printf("uyarı: DNS ayarlanamadı / DNS failed: %v", err)
 		} else {
 			cl.add(undo)
-			log.Printf("DNS: %s", info.DNS)
+			if all {
+				log.Printf("DNS: %s (tümü / all)", info.DNS)
+			} else {
+				log.Printf("DNS: %s (yalnızca / only *.%s)", info.DNS, info.Domain)
+			}
 		}
 	}
 	return dev, nil
