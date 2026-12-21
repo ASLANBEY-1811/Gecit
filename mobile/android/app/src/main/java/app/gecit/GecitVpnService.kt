@@ -63,12 +63,20 @@ class GecitVpnService : VpnService() {
 
     private fun stop() {
         running = false
-        control?.stop(); control = null
-        mesh?.close(); mesh = null; udpActive = false; peersDirect = 0; peersTotal = 0; peers = emptyList()
-        current.getAndSet(null)?.close()
+        // Kapatma ağa son mesajı gönderir (TLS close_notify): Android ana iş parçacığında ağ
+        // işlemine izin vermez (NetworkOnMainThreadException), bu yüzden ayrı iş parçacığında.
+        val c = control; control = null
+        val m = mesh; mesh = null
+        val conn = current.getAndSet(null)
+        val t = tun; tun = null
+        udpActive = false; peersDirect = 0; peersTotal = 0; peers = emptyList()
         worker?.interrupt()
-        try { tun?.close() } catch (_: Exception) {}
-        tun = null
+        Thread({
+            try { c?.stop() } catch (_: Exception) {}
+            try { m?.close() } catch (_: Exception) {}
+            try { conn?.close() } catch (_: Exception) {}
+            try { t?.close() } catch (_: Exception) {}
+        }, "gecit-stop").start()
         state = State.DISCONNECTED; tunnelIp = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
