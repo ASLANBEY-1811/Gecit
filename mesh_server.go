@@ -144,9 +144,9 @@ func (m *meshCoord) peersFor(self *meshNode) []MeshPeer {
 	if !self.peer {
 		return out
 	}
-	acl := m.srv.flt.acl.Load()
+	acl := m.srv.aclFor(self.ip)
 	for _, n := range m.nodes {
-		if n == self || !n.peer {
+		if n == self || !n.peer || !m.srv.sameNetwork(self.ip, n.ip) {
 			continue
 		}
 		// Yalnızca aralarında izin olan cihazlar birbirini görür.
@@ -161,7 +161,7 @@ func (m *meshCoord) peersFor(self *meshNode) []MeshPeer {
 		for _, r := range n.routes {
 			rs = append(rs, r.String())
 		}
-		out = append(out, MeshPeer{Name: n.name, IP: n.ip.String(), Key: n.pub, Endpoints: n.endpoints(), Exit: n.exit, Routes: rs})
+		out = append(out, MeshPeer{Name: shortName(n.name), IP: n.ip.String(), Key: n.pub, Endpoints: n.endpoints(), Exit: n.exit, Routes: rs})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -169,7 +169,10 @@ func (m *meshCoord) peersFor(self *meshNode) []MeshPeer {
 
 // parseRoutes: cihazın paylaştığı ağları doğrular (VPN ağıyla çakışan,
 // çok geniş veya varsayılan rota olanlar reddedilir).
-func (m *meshCoord) parseRoutes(s string) []netip.Prefix {
+func (m *meshCoord) parseRoutes(s, network string) []netip.Prefix {
+	if network != "" {
+		return nil // hesap ağlarında yerel ağ paylaşımı yok (ağlar arası rota çakışmasını önler)
+	}
 	vpn := netip.MustParsePrefix(m.srv.store.Get().Subnet).Masked()
 	var out []netip.Prefix
 	for _, f := range strings.Split(s, ",") {
@@ -230,7 +233,7 @@ func (m *meshCoord) handleControl(c net.Conn, req *http.Request, u User) {
 		local: parseEndpoints(req.Header.Get("X-Mesh-Endpoints")), seen: time.Now(),
 		exit:   req.Header.Get("X-Mesh-Exit") == "1",
 		peer:   req.Header.Get("X-Mesh-Peer") != "0",
-		routes: m.parseRoutes(req.Header.Get("X-Mesh-Routes")),
+		routes: m.parseRoutes(req.Header.Get("X-Mesh-Routes"), u.Network),
 		notify: make(chan struct{}, 1), conn: c}
 	rand.Read(n.id[:])
 	rand.Read(n.pingKey[:])
@@ -298,7 +301,7 @@ func (m *meshCoord) handleControl(c net.Conn, req *http.Request, u User) {
 	last := ""
 	for {
 		peers := m.peersFor(n)
-		acl := m.srv.flt.acl.Load()
+		acl := m.srv.aclFor(n.ip)
 		b, _ := json.Marshal(meshMsg{Peers: peers, ACL: acl})
 		if string(b) != last {
 			if err := send(meshMsg{Type: "peers", Peers: peers, ACL: acl}); err != nil {

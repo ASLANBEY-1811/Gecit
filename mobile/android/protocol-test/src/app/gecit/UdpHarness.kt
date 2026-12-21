@@ -3,6 +3,7 @@ package app.gecit
 // Kotlin (Android protokol katmanı) <-> Go sunucusu birlikte çalışma testi.
 //   udp <uri> <done>                 : sunucuya kuantum sonrası UDP hızlı yol
 //   mesh <uri> <done> <role> <pub>   : Go eşiyle doğrudan P2P (role: initiator|responder)
+//   login <hedef> <done> <kod>       : hesapla giriş (kodu dosyaya yazar, onayı bekler, tünel kurar)
 
 import app.gecit.proto.Ip
 import app.gecit.proto.Mesh
@@ -39,7 +40,21 @@ fun waitFor(ms: Long, cond: () -> Boolean): Boolean {
 
 fun main(args: Array<String>) {
     val mode = args[0]
-    val p = Profile.parse(File(args[1]).readText())
+    if (mode == "login") {
+        val l = Login(File(args[1]).readText().trim())
+        val c = l.start("Pixel 9 Pro")
+        File(args[3]).writeText(c.userCode)
+        println("✓ giriş kodu alındı: ${c.userCode}")
+        val uri = l.await(c) { false } ?: fail("giriş iptal")
+        val p = Profile.parse(uri) ?: fail("geçersiz bağlantı adresi")
+        println("✓ onaylandı, profil: ${p.name}")
+        val conn = TunnelConnection.open(p) { true }
+        println("✓ hesapla alınan adresle tünel: ${conn.info.address}")
+        conn.close()
+        File(args[2]).writeText("ok")
+        exitProcess(0)
+    }
+    val p = Profile.parse(File(args[1]).readText()) ?: fail("geçersiz uri")
     val conn = TunnelConnection.open(p) { true }
     println("✓ TLS tüneli: ${conn.info.address}/${conn.info.prefix}")
     var static = MeshCrypto.KeyPair.generate()

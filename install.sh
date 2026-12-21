@@ -9,6 +9,7 @@
 #   --device AD      ilk cihazın adı, varsayılan "telefon" / first device name
 #   --source         sürüm paketi yerine kaynaktan derle / build from source
 #   --binary DOSYA   hazır gecit ikilisini kullan (çevrimdışı) / use a local binary
+#   --accounts       hesaplar + web konsolu (herkes kendi ağını açar) / accounts + web console
 #   --uninstall      kaldır (yapılandırma /etc/gecit'te kalır) / remove (keeps /etc/gecit)
 #
 # Tekrar çalıştırmak güvenlidir: yapılandırmaya ve cihazlara dokunmaz, programı günceller.
@@ -22,6 +23,7 @@ DEVICE="telefon"
 SOURCE=0
 BINARY=""
 UNINSTALL=0
+ACCOUNTS=0
 ETC=/etc/gecit
 BIN=/usr/local/bin/gecit
 UNIT=/etc/systemd/system/gecit.service
@@ -38,6 +40,7 @@ while [ $# -gt 0 ]; do
     --source) SOURCE=1; shift ;;
     --binary) BINARY="${2:?}"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
+    --accounts) ACCOUNTS=1; shift ;;
     -h|--help) sed -n '2,16p' "$0" 2>/dev/null || true; exit 0 ;;
     *) die "bilinmeyen seçenek / unknown option: $1" ;;
   esac
@@ -170,8 +173,14 @@ if [ ! -f "$ETC/server.json" ]; then
     [ -n "$HOST" ] || die "genel IP algılanamadı; --host ile verin / could not detect public IP; pass --host"
     say "sunucu adresi / server address: $HOST"
   fi
-  "$BIN" init -dir "$ETC" -sni "$HOST" -listen ":$PORT" >/dev/null
+  SUBNET=10.8.0.0/24
+  [ "$ACCOUNTS" -eq 1 ] && SUBNET=100.64.0.0/16 # çok sayıda hesap ve cihaz için geniş ağ
+  "$BIN" init -dir "$ETC" -sni "$HOST" -listen ":$PORT" -subnet "$SUBNET" >/dev/null
   ok "yapılandırma oluşturuldu / configuration created: $ETC/server.json"
+fi
+
+if [ "$ACCOUNTS" -eq 1 ]; then
+  "$BIN" accounts -config "$ETC/server.json" -on -open | head -3
 fi
 
 # Güncellemede port yapılandırmadan okunur / on update the port comes from the config
@@ -226,7 +235,7 @@ else
 fi
 
 # --- ilk cihaz / first device ---
-if ! grep -q '"token_sha256"' "$ETC/server.json"; then
+if [ "$ACCOUNTS" -eq 0 ] && ! grep -q '"token_sha256"' "$ETC/server.json"; then
   echo
   "$BIN" adduser -config "$ETC/server.json" -name "$DEVICE" | grep -v "systemctl reload"
   [ "$HAVE_SYSTEMD" -eq 1 ] && systemctl reload gecit
@@ -252,3 +261,16 @@ $( [ "$UPDATE" -eq 1 ] && echo "✓ Geçit güncellendi / updated." || echo "✓
       $PANEL
   • Güncelleme / update: aynı komutu tekrar çalıştırın / run the same command again.
 MSG
+if grep -q '"enabled": *true' "$ETC/server.json" 2>/dev/null; then
+  HP="$ADDR"; [ "$PORT" = 443 ] || HP="$ADDR:$PORT"
+  LOGIN="$HP"
+  if ! grep -q '"ca_cert": *true' "$ETC/server.json"; then
+    FP=$("$BIN" pin -config "$ETC/server.json" 2>/dev/null || true)
+    case "$FP" in [0-9a-f][0-9a-f]*) [ ${#FP} -eq 64 ] && LOGIN="$HP#$FP" ;; esac
+  fi
+  cat <<MSG2
+  • Hesap konsolu / account console:  https://$HP/
+  • Uygulamada "Hesapla giriş" / "Sign in with account" in the app:
+      $LOGIN
+MSG2
+fi

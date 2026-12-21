@@ -42,6 +42,7 @@ type uiServer struct {
 	profiles *ProfileStore
 	dir      string
 	srv      *Server
+	login    uiLogin
 }
 
 func loadOrCreateKey(path string) (string, error) {
@@ -210,6 +211,20 @@ func (u *uiServer) api(w http.ResponseWriter, r *http.Request) {
 			if u.quit != nil {
 				u.quitOnce.Do(func() { close(u.quit) })
 			}
+			res = map[string]bool{"ok": true}
+		case "login/start":
+			res = u.login.start(str("server"), u.profiles, func(name string) {
+				st := loadSettings(u.dir)
+				st.LastProfile = name
+				saveSettings(u.dir, st)
+				if c, err := u.profiles.Get(name); err == nil {
+					u.eng.Connect(name, c, func(nc ClientConfig) error { return u.profiles.Save(name, nc) })
+				}
+			})
+		case "login/status":
+			res = u.login.snapshot()
+		case "login/cancel":
+			u.login.stop()
 			res = map[string]bool{"ok": true}
 		case "import":
 			var name string

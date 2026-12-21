@@ -2,6 +2,8 @@ package app.gecit
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.net.Uri
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
@@ -54,7 +56,8 @@ class MainActivity : Activity() {
             addView(link)
             addView(Button(this@MainActivity).apply { text = getString(R.string.save); setOnClickListener { saveLink(link.text.toString()) } })
         }
-        listOf(gate, status, err, stats, profileLabel, full, change, linkBox).forEach { col.addView(it) }
+        val login = Button(this).apply { text = getString(R.string.login_btn); setOnClickListener { askLogin() } }
+        listOf(gate, status, err, stats, profileLabel, full, login, change, linkBox).forEach { col.addView(it) }
         setContentView(ScrollView(this).apply { addView(col) })
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         handleIntent(intent)
@@ -72,6 +75,75 @@ class MainActivity : Activity() {
         Profile.save(this, p); link.setText("")
         Toast.makeText(this, R.string.saved, Toast.LENGTH_SHORT).show()
         render()
+    }
+
+    // ---- hesapla giriş ----
+    @Volatile private var loginCancelled = false
+
+    private fun askLogin() {
+        val prefs = getSharedPreferences("gecit", MODE_PRIVATE)
+        val box = EditText(this).apply {
+            hint = getString(R.string.login_hint); isSingleLine = true
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            setText(prefs.getString("login_server", ""))
+        }
+        AlertDialog.Builder(this).setTitle(R.string.login_btn).setMessage(R.string.login_label).setView(box)
+            .setPositiveButton(R.string.login_go) { _, _ ->
+                val server = box.text.toString().trim()
+                prefs.edit().putString("login_server", server).apply()
+                startLogin(server)
+            }
+            .setNegativeButton(R.string.cancel, null).show()
+    }
+
+    private fun loginError(e: Throwable): String = when {
+        e is PinException -> getString(R.string.err_pin)
+        e is Login.LoginException && e.message == "not_enabled" -> getString(R.string.login_not_enabled)
+        e is Login.LoginException && e.message == "ip_needs_fingerprint" -> getString(R.string.login_ip_fp)
+        e is Login.LoginException && e.message == "expired" -> getString(R.string.login_expired)
+        e is Login.LoginException && (e.message == "address" || e.message == "fingerprint") -> getString(R.string.login_bad_address)
+        else -> e.message ?: e.javaClass.simpleName
+    }
+
+    private fun startLogin(server: String) {
+        loginCancelled = false
+        val name = (Build.MODEL ?: "android").ifBlank { "android" }
+        Thread {
+            try {
+                val l = Login(server)
+                val code = l.start(name)
+                ui.post {
+                    val dlg = AlertDialog.Builder(this).setTitle(R.string.login_btn)
+                        .setMessage(getString(R.string.login_wait, code.userCode))
+                        .setPositiveButton(R.string.login_open, null)
+                        .setNegativeButton(R.string.cancel) { _, _ -> loginCancelled = true }
+                        .setCancelable(false).create()
+                    dlg.setOnShowListener {
+                        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { openUrl(code.url) }
+                    }
+                    dlg.show()
+                    openUrl(code.url)
+                    Thread {
+                        val res = runCatching { l.await(code) { loginCancelled } }
+                        ui.post {
+                            dlg.dismiss()
+                            res.onSuccess { uri -> if (uri != null) {
+                                saveLink(uri)
+                                val st = GecitVpnService.state
+                                if (st != GecitVpnService.State.CONNECTED && st != GecitVpnService.State.CONNECTING) toggle()
+                            } }
+                                .onFailure { e -> Toast.makeText(this, loginError(e), Toast.LENGTH_LONG).show() }
+                        }
+                    }.start()
+                }
+            } catch (e: Exception) {
+                ui.post { Toast.makeText(this, loginError(e), Toast.LENGTH_LONG).show() }
+            }
+        }.start()
+    }
+
+    private fun openUrl(u: String) {
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } catch (_: Exception) {}
     }
 
     override fun onResume() { super.onResume(); ui.post(tick) }

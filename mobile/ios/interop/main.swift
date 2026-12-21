@@ -10,6 +10,27 @@ func fail(_ m: String) -> Never {
 }
 
 let args = CommandLine.arguments
+
+// Hesapla giriş modu: swift-interop login <hedef dosyası> <done> <kod dosyası>
+if args.count == 5 && args[1] == "login" {
+    Task {
+        do {
+            let target = try String(contentsOfFile: args[2], encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+            let client = try LoginClient(target: target)
+            let c = try await client.start(name: "Pixel 9 Pro")
+            try c.userCode.write(toFile: args[4], atomically: true, encoding: .utf8)
+            print("✓ giriş kodu alındı: \(c.userCode)")
+            let uri = try await client.wait(c)
+            guard let prof = Profile(uri: uri), prof.pin == client.pin else { fail("geçersiz profil") }
+            print("✓ onaylandı, profil: \(prof.name)")
+            try uri.write(toFile: args[3], atomically: true, encoding: .utf8)
+            exit(0)
+        } catch { fail("giriş: \(error)") }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 60) { fail("zaman aşımı") }
+    dispatchMain()
+}
+
 guard args.count == 3, let raw = try? String(contentsOfFile: args[1], encoding: .utf8), let p = Profile(uri: raw) else {
     fail("kullanım: swift-interop <uri> <done>")
 }

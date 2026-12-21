@@ -13,7 +13,7 @@ sourceSets {
             srcDir("../app/src/main/java")
             srcDir("src")
             include("app/gecit/Tunnel.kt", "app/gecit/MeshControl.kt", "app/gecit/proto/**",
-                "app/gecit/ProfileStub.kt", "app/gecit/UdpHarness.kt")
+                "app/gecit/ProfileStub.kt", "app/gecit/UdpHarness.kt", "app/gecit/Login.kt")
         }
     }
 }

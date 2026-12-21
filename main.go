@@ -18,11 +18,15 @@ Masaüstü / Desktop:
   gecit import   'gecit://…'                           profil ekler / adds a profile
   gecit connect  -profile ad | -config dosya.json | -uri 'gecit://…'
                                                        arayüzsüz bağlanır / headless
+  gecit login    sunucu.ornek.com                      hesapla giriş yapar / signs in with an account
 
 Sunucu (Linux) / Server:
   gecit init     -sni vpn.ornek.com [-dir /etc/gecit] [-listen :443] [-public HOST:443] [-subnet 10.8.0.0/24]
   gecit adduser  -name telefon [-config /etc/gecit/server.json]
   gecit server   [-config /etc/gecit/server.json]
+  gecit accounts -on [-open] [-max-devices 100] | -off   hesaplar ve web konsolu / accounts + web console
+  gecit setcert  -cert fullchain.pem -key privkey.pem  gerçek sertifika (Let's Encrypt) / real certificate
+  gecit pin      [-config /etc/gecit/server.json]      sertifika parmak izi / certificate fingerprint
 
   gecit version
 `
@@ -60,6 +64,43 @@ func main() {
 			log.Fatal("-name gerekli / required")
 		}
 		err = cmdAddUser(*cfg, *name, *qr)
+	case "login":
+		name := fs.String("name", "", "cihaz adı (varsayılan bilgisayar adı) / device name")
+		fs.Parse(os.Args[2:])
+		if fs.NArg() != 1 {
+			log.Fatal("kullanım / usage: gecit login sunucu.ornek.com")
+		}
+		err = cmdLogin(fs.Arg(0), *name)
+	case "accounts":
+		cfg := fs.String("config", "/etc/gecit/server.json", "sunucu yapılandırması / server config")
+		on := fs.Bool("on", false, "hesapları aç / enable accounts")
+		off := fs.Bool("off", false, "hesapları kapat / disable accounts")
+		open := fs.Bool("open", false, "herkes hesap açabilsin (merkezi hizmet) / open sign-up")
+		maxDev := fs.Int("max-devices", 0, "ağ başına cihaz sınırı / devices per network")
+		fs.Parse(os.Args[2:])
+		if *on == *off {
+			log.Fatal("-on ya da -off verin / pass -on or -off")
+		}
+		err = cmdAccounts(*cfg, *on, *off, *open, *maxDev)
+	case "pin":
+		cfg := fs.String("config", "/etc/gecit/server.json", "sunucu yapılandırması / server config")
+		fs.Parse(os.Args[2:])
+		var st *ConfigStore
+		if st, err = openStore(*cfg); err == nil {
+			var pin string
+			if pin, err = readCertPin(st.Get().Cert); err == nil {
+				fmt.Println(pin)
+			}
+		}
+	case "setcert":
+		cfg := fs.String("config", "/etc/gecit/server.json", "sunucu yapılandırması / server config")
+		cert := fs.String("cert", "", "sertifika zinciri (fullchain.pem) / certificate chain")
+		key := fs.String("key", "", "özel anahtar (privkey.pem) / private key")
+		fs.Parse(os.Args[2:])
+		if *cert == "" || *key == "" {
+			log.Fatal("-cert ve -key gerekli / required")
+		}
+		err = cmdSetCert(*cfg, *cert, *key)
 	case "server":
 		cfg := fs.String("config", "/etc/gecit/server.json", "sunucu yapılandırması / server config")
 		fs.Parse(os.Args[2:])

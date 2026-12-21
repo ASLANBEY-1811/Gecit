@@ -14,3 +14,9 @@
 "change" = "Bağlantıyı değiştir";
 "via_udp" = "Hızlı yol: UDP (kuantum sonrası)";
 "via_tls" = "TLS (HTTPS görünümlü)";
+"login_btn" = "Hesapla giriş yap";
+"login_go" = "Devam";
+"login_open" = "Tarayıcıyı aç";
+"cancel" = "Vazgeç";
+"login_wait" = "Tarayıcıda giriş yapıp bu kodu onaylayın. Onaylayınca Geçit kendiliğinden bağlanır.";
+"login_footer" = "Geçit sunucunuzun adresi. Gerçek sertifikası olmayan sunucuda parmak izini ekleyin: adres#parmakizi";

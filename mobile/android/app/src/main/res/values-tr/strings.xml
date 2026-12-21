@@ -25,4 +25,16 @@
     <string name="via_udp">UDP hızlı yol</string>
     <string name="via_tls">TLS (HTTPS görünümlü)</string>
     <string name="devices_line">Cihazlar: %1$d (%2$d doğrudan)</string>
+    <string name="login_btn">Hesapla giriş yap</string>
+    <string name="login_label">Geçit sunucunuzun adresini yazın. Gerçek sertifikası olmayan sunucuda parmak izini ekleyin: adres#parmakizi</string>
+    <string name="login_hint">vpn.ornek.com</string>
+    <string name="login_go">Devam</string>
+    <string name="cancel">Vazgeç</string>
+    <string name="login_open">Tarayıcıyı aç</string>
+    <string name="login_wait">Tarayıcıda giriş yapıp bu kodu onaylayın:\n\n%1$s\n\nOnaylayınca Geçit kendiliğinden bağlanır.</string>
+    <string name="login_not_enabled">Bu sunucuda hesaplar açık değil.</string>
+    <string name="login_ip_fp">IP adresiyle girişte sunucu parmak izi gerekli: adres#parmakizi</string>
+    <string name="login_expired">Kodun süresi doldu. Tekrar deneyin.</string>
+    <string name="login_bad_address">Sunucu adresi ya da parmak izi geçersiz.</string>
+    <string name="err_pin">Sertifika eşleşmiyor: bu sizin sunucunuz olmayabilir.</string>
 </resources>

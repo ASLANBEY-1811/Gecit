@@ -1,5 +1,6 @@
 import NetworkExtension
 import SwiftUI
+import UIKit
 
 private let tile = Color(red: 0.075, green: 0.541, blue: 0.502)
 
@@ -21,6 +22,7 @@ struct ContentView: View {
     @State private var link = ""
     @State private var editing = false
     @State private var spin = false
+    @State private var showLogin = false
 
     private var label: LocalizedStringKey {
         switch vpn.status {
@@ -90,9 +92,68 @@ struct ContentView: View {
                 } else {
                     Button("change") { editing = true }.font(.footnote)
                 }
+                Button("login_btn") { showLogin = true }
+                    .buttonStyle(.bordered)
                 if let m = vpn.message { Text(m).font(.footnote).foregroundStyle(.secondary) }
             }
             .padding()
+        }
+        .sheet(isPresented: $showLogin) { LoginView().environmentObject(vpn) }
+    }
+}
+
+/// Hesapla giriş: sunucu adresi → tarayıcıda onay → otomatik bağlantı.
+struct LoginView: View {
+    @EnvironmentObject var vpn: VPNManager
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @AppStorage("login_server") private var server = ""
+    @State private var code: LoginCode?
+    @State private var error: String?
+    @State private var task: Task<Void, Never>?
+
+    var body: some View {
+        NavigationView {
+            Form {
+                if let c = code {
+                    Section {
+                        Text("login_wait").foregroundStyle(.secondary)
+                        Text(c.userCode).font(.system(.largeTitle, design: .monospaced)).frame(maxWidth: .infinity)
+                        Button("login_open") { openURL(c.url) }
+                        ProgressView().frame(maxWidth: .infinity)
+                    }
+                } else {
+                    Section(footer: Text("login_footer")) {
+                        TextField("vpn.ornek.com", text: $server)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                        Button("login_go") { start() }.disabled(server.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+                if let e = error { Text(e).foregroundStyle(.red) }
+            }
+            .navigationTitle(Text("login_btn"))
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("cancel") { task?.cancel(); dismiss() } } }
+        }
+        .onDisappear { task?.cancel() }
+    }
+
+    private func start() {
+        error = nil
+        task?.cancel()
+        task = Task {
+            do {
+                let client = try LoginClient(target: server)
+                let c = try await client.start(name: UIDevice.current.name)
+                code = c
+                openURL(c.url)
+                let uri = try await client.wait(c)
+                await vpn.importAndConnect(uri)
+                dismiss()
+            } catch is CancellationError {
+            } catch {
+                code = nil
+                self.error = error.localizedDescription
+            }
         }
     }
 }

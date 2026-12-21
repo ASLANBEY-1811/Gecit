@@ -85,13 +85,15 @@ class TunnelConnection(private val socket: SSLSocket, val info: TunnelInfo, priv
             raw.keepAlive = true
             raw.connect(InetSocketAddress(p.host, p.port), 10_000)
             val ctx = SSLContext.getInstance("TLS")
-            ctx.init(null, arrayOf(PinTrust(p.pin)), null)
+            // Pin varsa yalnızca o sertifika; yoksa sistem CA'ları + ad doğrulaması (Let's Encrypt vb.).
+            ctx.init(null, if (p.pin.isEmpty()) null else arrayOf(PinTrust(p.pin)), null)
             val s = ctx.socketFactory.createSocket(raw, p.sni, p.port, true) as SSLSocket
             s.enabledProtocols = s.supportedProtocols.filter { it == "TLSv1.3" }.toTypedArray()
                 .ifEmpty { throw IOException("TLS 1.3 not supported") }
             val isIp = p.sni.contains(':') || p.sni.all { it.isDigit() || it == '.' }
             s.sslParameters = s.sslParameters.apply {
                 if (!isIp) serverNames = listOf(SNIHostName(p.sni)) // IP adresi SNI olamaz
+                if (p.pin.isEmpty()) endpointIdentificationAlgorithm = "HTTPS"
                 applicationProtocols = arrayOf("http/1.1")
             }
             s.soTimeout = 10_000

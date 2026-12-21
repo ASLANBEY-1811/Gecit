@@ -50,7 +50,7 @@ func parseQName(msg []byte, off int) (string, int, error) {
 }
 
 // lookup: .gecit adını IP'ye çevirir.
-func (d *dnsServer) lookup(name string) (netip.Addr, bool) {
+func (d *dnsServer) lookup(name string, from netip.Addr) (netip.Addr, bool) {
 	host, ok := strings.CutSuffix(name, "."+dnsDomain)
 	if !ok || host == "" {
 		return netip.Addr{}, false
@@ -58,8 +58,13 @@ func (d *dnsServer) lookup(name string) (netip.Addr, bool) {
 	if host == "sunucu" || host == "server" {
 		return d.srv.gw.Addr(), true
 	}
+	t := d.srv.tenants.Load()
+	if n := t.network(from); n != "" {
+		a, ok := t.names[n][host] // hesap ağı: yalnızca kendi cihazları
+		return a, ok
+	}
 	for _, u := range d.srv.store.Get().Users {
-		if !u.Disabled && strings.EqualFold(u.Name, host) {
+		if !u.Disabled && u.Network == "" && strings.EqualFold(u.Name, host) {
 			if a, err := netip.ParseAddr(u.IP); err == nil {
 				return a, true
 			}
@@ -69,7 +74,7 @@ func (d *dnsServer) lookup(name string) (netip.Addr, bool) {
 }
 
 // answerLocal: .gecit sorgusuysa yanıtı üretir; değilse nil döner.
-func (d *dnsServer) answerLocal(q []byte) []byte {
+func (d *dnsServer) answerLocal(q []byte, from netip.Addr) []byte {
 	if len(q) < 12 || q[2]&0x80 != 0 || binary.BigEndian.Uint16(q[4:6]) != 1 {
 		return nil
 	}
@@ -88,7 +93,7 @@ func (d *dnsServer) answerLocal(q []byte) []byte {
 	binary.BigEndian.PutUint16(resp[6:], 0)  // ANCOUNT
 	binary.BigEndian.PutUint16(resp[8:], 0)  // NSCOUNT
 	binary.BigEndian.PutUint16(resp[10:], 0) // ARCOUNT
-	ip, ok := d.lookup(name)
+	ip, ok := d.lookup(name, from)
 	if !ok {
 		resp[3] |= 3 // NXDOMAIN
 		return resp
@@ -152,7 +157,7 @@ func (d *dnsServer) serveUDP() {
 			continue
 		}
 		q := append([]byte(nil), buf[:n]...)
-		if r := d.answerLocal(q); r != nil {
+		if r := d.answerLocal(q, src.Addr()); r != nil {
 			d.udp.WriteToUDPAddrPort(r, src)
 			continue
 		}
@@ -189,7 +194,7 @@ func (d *dnsServer) serveTCP() {
 				if _, err := io.ReadFull(c, q); err != nil || len(q) < 12 {
 					return
 				}
-				r := d.answerLocal(q)
+				r := d.answerLocal(q, ap.Addr())
 				if r == nil {
 					if r, err = d.forward(q, "tcp"); err != nil {
 						return

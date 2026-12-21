@@ -94,6 +94,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let pin = profile.pin
         sec_protocol_options_set_verify_block(sec, { _, trust, complete in
             let t = sec_trust_copy_ref(trust).takeRetainedValue()
+            if pin.isEmpty {
+                // Gerçek CA sertifikası (Let's Encrypt vb.): sistem doğrulaması + ad denetimi.
+                SecTrustSetPolicies(t, SecPolicyCreateSSL(true, profile.sni as CFString))
+                var err: CFError?
+                complete(SecTrustEvaluateWithError(t, &err))
+                return
+            }
             guard let chain = SecTrustCopyCertificateChain(t) as? [SecCertificate], let leaf = chain.first else {
                 complete(false); return
             }

@@ -378,8 +378,9 @@ func (x *atomicACL) Store(a *ACL) {
 	x.mu.Unlock()
 }
 
-func (f *filter) check(pkt []byte, from netip.Addr) bool {
-	a := f.acl.Load()
+func (f *filter) check(pkt []byte, from netip.Addr) bool { return f.checkWith(f.acl.Load(), pkt, from) }
+
+func (f *filter) checkWith(a *ACL, pkt []byte, from netip.Addr) bool {
 	if a == nil {
 		return true // ACL yok: her şey serbest (en hızlı yol)
 	}

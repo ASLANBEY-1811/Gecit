@@ -27,4 +27,16 @@
     <string name="via_udp">UDP fast path</string>
     <string name="via_tls">TLS (HTTPS-looking)</string>
     <string name="devices_line">Devices: %1$d (%2$d direct)</string>
+    <string name="login_btn">Sign in with account</string>
+    <string name="login_label">Enter your Geçit server address. For a server without a real certificate add its fingerprint: address#fingerprint</string>
+    <string name="login_hint">vpn.example.com</string>
+    <string name="login_go">Continue</string>
+    <string name="cancel">Cancel</string>
+    <string name="login_open">Open browser</string>
+    <string name="login_wait">Sign in in your browser and approve this code:\n\n%1$s\n\nGeçit connects by itself once you approve.</string>
+    <string name="login_not_enabled">Accounts are not enabled on this server.</string>
+    <string name="login_ip_fp">An IP address needs the server fingerprint: address#fingerprint</string>
+    <string name="login_expired">The code expired. Try again.</string>
+    <string name="login_bad_address">Invalid server address or fingerprint.</string>
+    <string name="err_pin">Certificate mismatch: this may not be your server.</string>
 </resources>

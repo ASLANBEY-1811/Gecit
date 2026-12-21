@@ -79,6 +79,8 @@ type Server struct {
 	owners    []routeOwner                  // en uzun önek önce
 	routeHook func(add, del []netip.Prefix) // çekirdek rotaları (Linux)
 	flt       filter                        // erişim kuralları + bağlantı takibi
+	tenants   atomic.Pointer[tenantMap]     // hesap ağları (nil: tek ağ)
+	console   *console                      // hesap konsolu ve cihaz girişi
 	dnsOn     atomic.Bool                   // MagicDNS tünel IP'sinde çalışıyor mu
 	store     *ConfigStore
 	dev       Device
@@ -103,6 +105,9 @@ func newServer(store *ConfigStore, dev Device) *Server {
 		start: time.Now(),
 	}
 	s.mesh = newMeshCoord(s)
+	ensureAccountSecret(store)
+	cfg = store.Get()
+	s.console = newConsole(s)
 	s.applyConfig(cfg)
 	store.onChange = s.applyConfig
 	return s
@@ -155,6 +160,7 @@ func (s *Server) applyConfig(c ServerConfig) {
 	} else {
 		s.flt.acl.Store(acl)
 	}
+	s.tenants.Store(buildTenants(c, s.subnet(), s.gw.Addr(), s.allRoutes(c)))
 	s.setUsers(c.Users)
 	s.mesh.aclChanged()
 }
@@ -236,7 +242,25 @@ func (s *Server) ownerOf(dst netip.Addr) (netip.Addr, bool) {
 }
 
 // aclAllow: paket, gönderen cihaz için erişim kurallarına uygun mu.
-func (s *Server) aclAllow(pkt []byte, from netip.Addr) bool { return s.flt.check(pkt, from) }
+// Hesap ağları varsa önce yalıtım: başka bir ağın cihazına giden paket her durumda düşer.
+func (s *Server) aclAllow(pkt []byte, from netip.Addr) bool {
+	t := s.tenants.Load()
+	if t == nil {
+		return s.flt.check(pkt, from)
+	}
+	n := t.netOf[from]
+	if dst, ok := ipv4Dst(pkt); ok && dst != s.gw.Addr() {
+		if dn, dev := t.netOf[dst]; dev && dn != n {
+			return false
+		}
+	}
+	if n == "" {
+		return s.flt.check(pkt, from)
+	}
+	return s.flt.checkWith(s.aclFor(from), pkt, from)
+}
+
+func (s *Server) subnet() netip.Prefix { return s.gw.Masked() }
 
 func (s *Server) auth(r *http.Request) (User, bool) {
 	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -296,15 +320,14 @@ func (s *Server) tunLoop() error {
 }
 
 func (s *Server) Serve(ln net.Listener) error {
-	cfg := s.store.Get()
-	cert, err := tls.LoadX509KeyPair(cfg.Cert, cfg.Key)
-	if err != nil {
+	cr := &certReloader{store: s.store, logf: s.logf}
+	if _, err := cr.get(nil); err != nil {
 		return err
 	}
 	tcfg := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		MinVersion:   tls.VersionTLS13,
-		NextProtos:   []string{"http/1.1"},
+		GetCertificate: cr.get, // Let's Encrypt yenilemeleri yeniden başlatmadan alınır
+		MinVersion:     tls.VersionTLS13,
+		NextProtos:     []string{"http/1.1"},
 	}
 	tl := tls.NewListener(ln, tcfg)
 	for {
@@ -337,7 +360,12 @@ func fakeResponse(c net.Conn, path string) {
 }
 
 func (s *Server) handle(c net.Conn) {
-	defer c.Close()
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			c.Close()
+		}
+	}()
 	ip := netip.Addr{}
 	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
 		ip = ap.Addr().Unmap()
@@ -369,6 +397,8 @@ func (s *Server) handle(c net.Conn) {
 		s.handleTunnel(c, br, u)
 	case ok && req.URL.Path == meshPath:
 		s.mesh.handleControl(c, req, u)
+	case !ok && s.console != nil && s.console.enabled() && req.Header.Get("Authorization") == "":
+		handedOff = s.console.serve(c, br, req)
 	default:
 		if req.Header.Get("Authorization") != "" {
 			s.logf("reddedildi / rejected: %s (geçersiz token)", c.RemoteAddr())

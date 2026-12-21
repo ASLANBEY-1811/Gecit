@@ -30,6 +30,15 @@ type User struct {
 	TokenSHA256 string `json:"token_sha256"`
 	IP          string `json:"ip"`
 	Disabled    bool   `json:"disabled,omitempty"`
+	Network     string `json:"network,omitempty"` // hesap ağı kimliği; boşsa sunucunun kendi ağı
+}
+
+// shortName: cihazın ağ içindeki adı (hesap ağlarında "telefon@ağ" -> "telefon").
+func shortName(n string) string {
+	if i := strings.IndexByte(n, '@'); i > 0 {
+		return n[:i]
+	}
+	return n
 }
 
 type ServerConfig struct {
@@ -49,7 +58,35 @@ type ServerConfig struct {
 	MeshUDP      string     `json:"mesh_udp"`                // mesh UDP portu (ör. ":443"), boşsa mesh kapalı
 	AdminListen  string     `json:"admin_listen"`            // yönetim paneli (ör. 127.0.0.1:7778)
 	ACL          *ACLConfig `json:"acl,omitempty"`           // erişim kuralları; yoksa her şey serbest
+	CACert       bool       `json:"ca_cert,omitempty"`       // sertifika gerçek bir CA'dan: bağlantılar pin yerine CA ile doğrulanır
 	Users        []User     `json:"users"`
+
+	// Hesaplar (çok kiracılı merkezi hizmet): her hesabın birbirinden yalıtılmış kendi ağı vardır.
+	Accounts *AccountsConfig `json:"accounts,omitempty"`
+	Members  []Account       `json:"members,omitempty"`
+	Networks []Network       `json:"networks,omitempty"`
+}
+
+type AccountsConfig struct {
+	Enabled    bool   `json:"enabled"`
+	OpenSignup bool   `json:"open_signup"`           // herkes hesap açabilir; kapalıysa yalnızca ilk hesap (sahip)
+	Secret     string `json:"secret"`                // oturum çerezlerinin HMAC anahtarı (hex)
+	MaxDevices int    `json:"max_devices,omitempty"` // ağ başına cihaz sınırı (0 = 100)
+}
+
+type Account struct {
+	ID       string `json:"id"`
+	Email    string `json:"email"`
+	PassHash string `json:"pass"` // pbkdf2-sha256$tur$tuz$özet
+	Network  string `json:"network"`
+	Created  int64  `json:"created"`
+}
+
+type Network struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Owner   string `json:"owner"`
+	Created int64  `json:"created"`
 }
 
 type ClientConfig struct {
@@ -199,8 +236,11 @@ func (s *ConfigStore) clientConfig(u User, tok string) (ClientConfig, error) {
 	if err != nil {
 		return ClientConfig{}, err
 	}
+	if c.CACert {
+		pin = "" // CA doğrulaması: sertifika yenilense de bağlantılar geçerli kalır
+	}
 	return ClientConfig{
-		Name: u.Name, Server: c.PublicAddr, SNI: c.SNI, PinSHA256: pin, Token: tok,
+		Name: shortName(u.Name), Server: c.PublicAddr, SNI: c.SNI, PinSHA256: pin, Token: tok,
 		FullTunnel: true, Mesh: c.MeshUDP != "", SetDNS: true, BlockIPv6: true, TunName: "gecit0",
 	}, nil
 }
@@ -430,7 +470,9 @@ func nextFreeIP(c *ServerConfig) (netip.Addr, error) {
 func clientURI(c ClientConfig) string {
 	q := url.Values{}
 	q.Set("sni", c.SNI)
-	q.Set("pin", c.PinSHA256)
+	if c.PinSHA256 != "" {
+		q.Set("pin", c.PinSHA256)
+	}
 	if c.Mesh {
 		q.Set("mesh", "1")
 	}
@@ -447,8 +489,16 @@ func parseClientURI(s string) (*ClientConfig, error) {
 		return nil, errors.New("geçersiz gecit:// adresi")
 	}
 	q := u.Query()
-	if h, p, err := net.SplitHostPort(u.Host); err != nil || h == "" || p == "" || len(q.Get("pin")) != 64 {
-		return nil, errors.New("geçersiz gecit:// adresi (sunucu veya pin eksik)")
+	if h, p, err := net.SplitHostPort(u.Host); err != nil || h == "" || p == "" {
+		return nil, errors.New("geçersiz gecit:// adresi (sunucu eksik)")
+	}
+	if pin := q.Get("pin"); pin != "" {
+		if b, err := hex.DecodeString(pin); err != nil || len(b) != 32 {
+			return nil, errors.New("geçersiz gecit:// adresi (pin)")
+		}
+	} else if sni := q.Get("sni"); sni == "" || net.ParseIP(sni) != nil {
+		// Pin yoksa sertifika CA ile doğrulanır: bunun için bir alan adı gerekir.
+		return nil, errors.New("geçersiz gecit:// adresi (pin veya alan adı eksik)")
 	}
 	return &ClientConfig{
 		Name: u.Fragment, Server: u.Host, SNI: u.Query().Get("sni"),

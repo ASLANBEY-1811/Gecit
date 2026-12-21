@@ -29,6 +29,10 @@ var errAuth = errors.New("sunucu bağlantıyı reddetti (token geçersiz veya de
 
 func tlsConfig(cfg *ClientConfig) *tls.Config {
 	pin := strings.ToLower(cfg.PinSHA256)
+	if pin == "" {
+		// Sertifika gerçek bir CA'dan (ör. Let's Encrypt): standart zincir + ad doğrulaması.
+		return &tls.Config{ServerName: cfg.SNI, MinVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}}
+	}
 	return &tls.Config{
 		ServerName: cfg.SNI,
 		MinVersion: tls.VersionTLS13,

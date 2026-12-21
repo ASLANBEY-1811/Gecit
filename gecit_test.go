@@ -625,7 +625,7 @@ func TestMagicDNS(t *testing.T) {
 	d := &dnsServer{srv: env.srv, subnet: netip.MustParsePrefix("10.8.0.0/24")}
 	check := func(name string, qtype uint16, rcode byte, ip string) {
 		t.Helper()
-		r := d.answerLocal(dnsQuery(name, qtype))
+		r := d.answerLocal(dnsQuery(name, qtype), netip.MustParseAddr("10.8.0.2"))
 		if r == nil {
 			t.Fatalf("%s: yanıt yok", name)
 		}
@@ -649,10 +649,10 @@ func TestMagicDNS(t *testing.T) {
 	check("sunucu.gecit", 1, 0, "10.8.0.1")
 	check("laptop.gecit", 28, 0, "") // AAAA: NOERROR, boş
 	check("yok.gecit", 1, 3, "")     // NXDOMAIN
-	if d.answerLocal(dnsQuery("example.com", 1)) != nil {
+	if d.answerLocal(dnsQuery("example.com", 1), netip.MustParseAddr("10.8.0.2")) != nil {
 		t.Fatal("dış ad yerel yanıtlandı")
 	}
-	if d.answerLocal([]byte{1, 2, 3}) != nil || d.answerLocal(append(dnsQuery("a.gecit", 1)[:12], 0xC0, 0x0C)) != nil {
+	if d.answerLocal([]byte{1, 2, 3}, netip.Addr{}) != nil || d.answerLocal(append(dnsQuery("a.gecit", 1)[:12], 0xC0, 0x0C), netip.Addr{}) != nil {
 		t.Fatal("bozuk sorgu yanıtlandı")
 	}
 	// Devre dışı kullanıcı çözülmemeli

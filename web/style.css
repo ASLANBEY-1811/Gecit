@@ -131,6 +131,10 @@ input::placeholder { color: var(--muted); opacity: .8; }
 
 .import { margin-bottom: 1.75rem; }
 .import label { display: block; margin-bottom: .4rem; color: var(--muted); }
+.login-wait { margin-top: .9rem; padding: .9rem 1rem; border: 1px dashed var(--line); border-radius: var(--radius-sm); }
+.login-wait p { margin: .2rem 0; }
+.login-code { font-family: var(--mono); font-size: 1.6rem; letter-spacing: .12em; }
+.linkbtn { background: none; border: 0; padding: 0; color: var(--cobalt); cursor: pointer; font: inherit; text-decoration: underline; }
 .row { display: flex; gap: .5rem; align-items: center; }
 .row.end { justify-content: flex-end; }
 

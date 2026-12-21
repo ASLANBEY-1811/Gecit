@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -118,6 +119,59 @@ func TestInteropMesh(t *testing.T) {
 		case <-deadline:
 			t.Fatal("Kotlin cevabı almadı")
 		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
+
+// TestInteropLogin: Android'in hesapla giriş akışı (Login.kt) gerçek konsola karşı.
+func TestInteropLogin(t *testing.T) {
+	dir := os.Getenv("GECIT_INTEROP")
+	if dir == "" {
+		t.Skip("GECIT_INTEROP ayarlı değil")
+	}
+	env := startServer(t)
+	enableAccounts(t, env, true)
+	web := newWebClient(t, env)
+	if code, _ := web.post("/api/v1/signup", map[string]string{"email": "android@ornek.com", "password": "1234567890"}, true); code != 200 {
+		t.Fatal("hesap açılamadı")
+	}
+	pin, _ := readCertPin(env.store.Get().Cert)
+	os.WriteFile(filepath.Join(dir, "target"), []byte(env.addr+"#"+pin), 0o644)
+	os.WriteFile(filepath.Join(dir, "uri"), []byte("hazır"), 0o644) // CI betiği bunu bekler
+	deadline := time.After(60 * time.Second)
+	var code []byte
+	for len(code) == 0 {
+		select {
+		case <-deadline:
+			t.Fatal("Kotlin giriş kodu yazmadı")
+		case <-time.After(200 * time.Millisecond):
+			code, _ = os.ReadFile(filepath.Join(dir, "code"))
+		}
+	}
+	if c, r := web.post("/api/v1/device/approve", map[string]any{"code": string(code), "approve": true}, true); c != 200 || r["name"] != "pixel-9-pro" {
+		t.Fatalf("onay: %d %v", c, r)
+	}
+	t.Logf("✓ tarayıcı onayı (%s)", code)
+	for {
+		if b, err := os.ReadFile(filepath.Join(dir, "done")); err == nil && len(b) > 0 {
+			if strings.HasPrefix(string(b), "gecit://") {
+				// Swift harness adresi döndürür: Go istemcisiyle gerçekten bağlan.
+				cc, err := parseClientURI(string(b))
+				if err != nil || cc.PinSHA256 != pin {
+					t.Fatalf("istemcinin aldığı adres: %v", err)
+				}
+				cc.Server = env.addr
+				cl := connectClient(t, env, *cc)
+				t.Logf("✓ Swift hesapla giriş yaptı; adresle tünel: %s", cl.info.Addr)
+				return
+			}
+			t.Log("✓ Kotlin hesapla giriş yaptı ve tünele bağlandı")
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatal("Kotlin girişi tamamlamadı")
+		case <-time.After(200 * time.Millisecond):
 		}
 	}
 }

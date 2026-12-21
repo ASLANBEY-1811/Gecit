@@ -46,13 +46,13 @@ jobs:
       - name: Docker kurulum testi / Docker install test
         run: |
           docker build -q -t gecit-server .
-          docker run -d --name g --cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.ip_forward=1 \
+          docker run -d --name gecit-test --cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.ip_forward=1 \
             -e GECIT_HOST=127.0.0.1 -p 9443:443/tcp -p 9443:443/udp gecit-server
           for i in $(seq 1 20); do curl -sk --max-time 2 https://127.0.0.1:9443/ | grep -q nginx && break; sleep 1; done
-          docker logs g 2>&1 | tee /tmp/docker.log | grep -v "▀"
+          docker logs gecit-test 2>&1 | tee /tmp/docker.log | grep -v "▀"
           grep -q "gecit://" /tmp/docker.log
           curl -sk --max-time 5 https://127.0.0.1:9443/ | grep -q "Welcome to nginx"
-          docker rm -f g
+          docker rm -f gecit-test
       - name: Paketle / package
         run: |
           V=$(grep 'const version' main.go | cut -d'"' -f2)
@@ -165,7 +165,7 @@ jobs:
         run: |
           sw_vers; swiftc --version 2>&1 | head -1
           go test -c -o /tmp/gecit.test .
-          swiftc -O mobile/ios/Shared/Profile.swift mobile/ios/GecitTunnel/FastPath.swift mobile/ios/interop/main.swift -o /tmp/swift-interop
+          swiftc -O mobile/ios/Shared/Profile.swift mobile/ios/Shared/Login.swift mobile/ios/GecitTunnel/FastPath.swift mobile/ios/interop/main.swift -o /tmp/swift-interop
           mkdir -p /tmp/io
           GECIT_INTEROP=/tmp/io /tmp/gecit.test -test.run '^TestInteropServer$' -test.v > /tmp/io/go.log 2>&1 &
           GO=$!
@@ -174,6 +174,15 @@ jobs:
           /tmp/swift-interop /tmp/io/uri /tmp/io/done; SW=$?
           wait $GO; GORC=$?
           tail -8 /tmp/io/go.log
+          [ $SW -eq 0 ] && [ $GORC -eq 0 ] || exit 1
+          # Hesapla giriş (LoginClient) gerçek konsola karşı
+          mkdir -p /tmp/il
+          GECIT_INTEROP=/tmp/il /tmp/gecit.test -test.run '^TestInteropLogin$' -test.v > /tmp/il/go.log 2>&1 &
+          GO=$!
+          for i in $(seq 1 30); do [ -f /tmp/il/target ] && break; sleep 1; done
+          /tmp/swift-interop login /tmp/il/target /tmp/il/done /tmp/il/code; SW=$?
+          wait $GO; GORC=$?
+          tail -6 /tmp/il/go.log
           [ $SW -eq 0 ] && [ $GORC -eq 0 ]
 
   android:
@@ -234,6 +243,7 @@ jobs:
             [ $KT -eq 0 ] && [ $GORC -eq 0 ]
           }
           run udp TestInteropServer udp /tmp/interop/udp/uri /tmp/interop/udp/done
+          run login TestInteropLogin login /tmp/interop/login/target /tmp/interop/login/done /tmp/interop/login/code
           for ROLE in initiator responder; do
             run p2p-$ROLE TestInteropMesh mesh /tmp/interop/p2p-$ROLE/uri /tmp/interop/p2p-$ROLE/done $ROLE /tmp/interop/p2p-$ROLE/beta.pub
           done

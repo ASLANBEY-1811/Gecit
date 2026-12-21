@@ -16,7 +16,7 @@ data class Profile(
 ) {
     fun toUri(): String = Uri.Builder().scheme("gecit")
         .encodedAuthority("$token@${if (host.contains(':')) "[$host]" else host}:$port")
-        .appendQueryParameter("sni", sni).appendQueryParameter("pin", pin)
+        .appendQueryParameter("sni", sni).apply { if (pin.isNotEmpty()) appendQueryParameter("pin", pin) }
         .appendQueryParameter("full", if (fullTunnel) "1" else "0")
         .appendQueryParameter("mesh", if (mesh) "1" else "0")
         .fragment(name).build().toString()
@@ -27,8 +27,11 @@ data class Profile(
             val pin = u.getQueryParameter("pin")?.lowercase() ?: ""
             val token = u.userInfo ?: ""
             val host = u.host ?: ""
-            if (u.scheme != "gecit" || host.isEmpty() || u.port <= 0 || token.isEmpty() ||
-                pin.length != 64 || !pin.all { it in "0123456789abcdef" }) null
+            val sni = u.getQueryParameter("sni") ?: ""
+            // Pin yoksa sertifika sistem CA'larıyla doğrulanır: bunun için alan adı (SNI) gerekir.
+            val pinOk = if (pin.isEmpty()) sni.isNotEmpty() && !isIpLiteral(sni)
+                else pin.length == 64 && pin.all { it in "0123456789abcdef" }
+            if (u.scheme != "gecit" || host.isEmpty() || u.port <= 0 || token.isEmpty() || !pinOk) null
             else Profile(
                 name = u.fragment ?: host, host = host, port = u.port,
                 sni = u.getQueryParameter("sni") ?: host, pin = pin, token = token,
@@ -36,6 +39,8 @@ data class Profile(
                 mesh = u.getQueryParameter("mesh") == "1",
             )
         } catch (e: Exception) { null }
+
+        fun isIpLiteral(h: String) = h.contains(':') || h.all { it.isDigit() || it == '.' }
 
         private const val PREFS = "gecit"
 

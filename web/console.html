@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Geçit</title>
+<link rel="icon" href="/c/mark.svg">
+<style>
+:root {
+  --bg: #F1F4F3; --surface: #FFFFFF; --ink: #14213D; --muted: #5A6779; --line: #D5DCDD;
+  --cobalt: #1B3A6B; --tile: #138A80; --tile-soft: #DDF2EF; --red: #B8322A; --focus: #2E6FD8;
+  --font: "Avenir Next", "Segoe UI Variable Text", "Segoe UI", "Noto Sans", system-ui, sans-serif;
+  --mono: "SF Mono", "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0C182D; --surface: #122440; --ink: #E5EDF1; --muted: #9AA9BC; --line: #233A5E;
+    --cobalt: #8FB2EA; --tile: #3CCFC0; --tile-soft: #12384A; --red: #F07A6F; --focus: #8FB2EA; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 var(--font); }
+a { color: var(--cobalt); }
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.wrap { max-width: 760px; margin: 0 auto; padding: 28px 20px 64px; }
+.top { display: flex; align-items: center; gap: 12px; margin-bottom: 28px; }
+.top img { width: 36px; height: 36px; }
+.brand { font-weight: 700; font-size: 1.25rem; letter-spacing: .01em; }
+.top .sp { flex: 1; }
+.lang { background: none; border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; cursor: pointer; color: var(--muted); }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 28px; }
+.narrow { max-width: 420px; margin: 6vh auto 0; }
+h1 { font-size: 1.6rem; line-height: 1.25; margin: 0 0 6px; }
+h2 { font-size: 1.1rem; margin: 0; }
+p.lead { color: var(--muted); margin: 0 0 22px; }
+label { display: block; font-size: .9rem; color: var(--muted); margin: 14px 0 6px; }
+input[type=email], input[type=password], input[type=text] {
+  width: 100%; padding: 11px 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
+}
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 11px 18px; border-radius: 10px;
+  border: 1px solid transparent; background: var(--cobalt); color: #fff; font-weight: 600; cursor: pointer; }
+@media (prefers-color-scheme: dark) { .btn { color: #0C182D; } }
+.btn.wide { width: 100%; margin-top: 22px; }
+.btn.ghost { background: none; color: var(--ink); border-color: var(--line); font-weight: 500; }
+.btn.danger { background: none; color: var(--red); border-color: var(--line); font-weight: 500; }
+.btn:disabled { opacity: .55; cursor: default; }
+.switch { margin-top: 18px; font-size: .95rem; color: var(--muted); text-align: center; }
+.switch button { background: none; border: 0; color: var(--cobalt); cursor: pointer; padding: 0; text-decoration: underline; }
+.err { color: var(--red); min-height: 1.5em; margin: 12px 0 0; font-size: .95rem; }
+.notice { background: var(--tile-soft); border-radius: 12px; padding: 12px 14px; margin-bottom: 18px; font-size: .95rem; }
+.code { font-family: var(--mono); font-size: 1.9rem; letter-spacing: .12em; text-align: center; padding: 14px 0; border: 1px dashed var(--line); border-radius: 12px; margin: 18px 0; }
+.row2 { display: flex; gap: 10px; margin-top: 8px; }
+.row2 .btn { flex: 1; }
+.head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+.head .meta { color: var(--muted); font-size: .95rem; }
+.devs { list-style: none; margin: 0; padding: 0; }
+.dev { display: grid; grid-template-columns: 14px 1fr auto; gap: 4px 14px; align-items: center; padding: 16px 0; border-top: 1px solid var(--line); }
+.dev:first-child { border-top: 0; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
+.dot.on { background: var(--tile); box-shadow: 0 0 0 4px var(--tile-soft); }
+.dev .name { font-weight: 600; }
+.dev .sub { grid-column: 2; color: var(--muted); font-size: .9rem; font-family: var(--mono); }
+.dev .acts { grid-row: 1 / span 2; grid-column: 3; display: flex; gap: 6px; }
+.dev .acts button { background: none; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; cursor: pointer; font-size: .85rem; }
+.dev.off .name { color: var(--muted); text-decoration: line-through; }
+.empty { color: var(--muted); padding: 8px 0 4px; }
+.bar { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 22px; }
+.qr { display: flex; gap: 22px; align-items: center; flex-wrap: wrap; margin-top: 18px; }
+.qr .img { width: 200px; height: 200px; background: #fff; border-radius: 12px; padding: 8px; }
+.qr .img svg { width: 100%; height: 100%; }
+.qr .link { flex: 1; min-width: 220px; }
+.qr textarea { width: 100%; height: 96px; font: .8rem/1.4 var(--mono); border: 1px solid var(--line); border-radius: 10px; padding: 8px; background: var(--bg); resize: none; }
+section + section { margin-top: 22px; }
+details summary { cursor: pointer; color: var(--muted); }
+.hidden { display: none !important; }
+@media (max-width: 520px) { .card { padding: 20px; } .dev .acts { grid-row: 3; grid-column: 2; margin-top: 6px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <img src="/c/mark.svg" alt="">
+    <span class="brand">Geçit</span>
+    <span class="sp"></span>
+    <button class="lang" id="lang" type="button">EN</button>
+  </div>
+
+  <!-- giriş / kayıt -->
+  <div id="v-auth" class="card narrow hidden">
+    <div id="auth-notice" class="notice hidden" data-t="join_notice"></div>
+    <h1 id="auth-title" data-t="login_title"></h1>
+    <p class="lead" data-t="login_lead"></p>
+    <form id="f-auth">
+      <label for="email" data-t="email"></label>
+      <input id="email" type="email" autocomplete="email" required>
+      <label for="pass" data-t="password"></label>
+      <input id="pass" type="password" autocomplete="current-password" required minlength="1">
+      <button class="btn wide" id="auth-btn" type="submit" data-t="login_btn"></button>
+      <p class="err" id="auth-err" role="alert"></p>
+    </form>
+    <p class="switch"><span id="sw-text" data-t="no_account"></span> <button id="sw-btn" type="button" data-t="signup_link"></button></p>
+  </div>
+
+  <!-- cihaz onayı -->
+  <div id="v-approve" class="card narrow hidden">
+    <h1 data-t="approve_title"></h1>
+    <p class="lead" id="approve-lead"></p>
+    <div id="code-entry" class="hidden">
+      <label for="code-in" data-t="enter_code"></label>
+      <input id="code-in" type="text" autocomplete="off" spellcheck="false" placeholder="ABCD-EFGH" maxlength="9">
+      <button class="btn wide" id="code-go" type="button" data-t="continue"></button>
+    </div>
+    <div id="code-show" class="hidden">
+      <div class="code" id="code-text"></div>
+      <div class="row2">
+        <button class="btn" id="approve-yes" type="button" data-t="approve_yes"></button>
+        <button class="btn ghost" id="approve-no" type="button" data-t="approve_no"></button>
+      </div>
+    </div>
+    <p class="err" id="approve-err" role="alert"></p>
+  </div>
+
+  <!-- tamam -->
+  <div id="v-done" class="card narrow hidden">
+    <h1 id="done-title"></h1>
+    <p class="lead" id="done-lead"></p>
+    <button class="btn ghost" id="to-dash" type="button" data-t="to_devices"></button>
+  </div>
+
+  <!-- pano -->
+  <div id="v-dash" class="hidden">
+    <div class="head">
+      <div><h1 id="net-name"></h1><div class="meta" id="net-meta"></div></div>
+      <div class="bar" style="margin:0"><button class="btn" id="add-open" type="button" data-t="add_device"></button>
+        <button class="btn ghost" id="code-open" type="button" data-t="have_code"></button></div>
+    </div>
+    <section class="card">
+      <h2 data-t="devices"></h2>
+      <ul class="devs" id="devs"></ul>
+      <p class="empty hidden" id="devs-empty" data-t="no_devices"></p>
+    </section>
+    <section class="card hidden" id="add-card">
+      <h2 data-t="add_device"></h2>
+      <p class="lead" style="margin:6px 0 0" data-t="add_lead"></p>
+      <form id="f-add" class="row2" style="margin-top:14px">
+        <input id="add-name" type="text" maxlength="24" autocomplete="off" data-ph="device_name_ph" required>
+        <button class="btn" type="submit" data-t="create"></button>
+      </form>
+      <div class="qr hidden" id="add-out">
+        <div class="img" id="add-qr"></div>
+        <div class="link"><label data-t="link_label" style="margin-top:0"></label><textarea id="add-uri" readonly></textarea>
+          <button class="btn ghost" id="copy" type="button" data-t="copy"></button></div>
+      </div>
+      <p class="err" id="add-err" role="alert"></p>
+    </section>
+    <section class="card">
+      <h2 data-t="account"></h2>
+      <p class="meta" id="acct-email" style="color:var(--muted)"></p>
+      <details><summary data-t="change_pass"></summary>
+        <form id="f-pass"><label for="p-old" data-t="old_pass"></label><input id="p-old" type="password" autocomplete="current-password" required>
+          <label for="p-new" data-t="new_pass"></label><input id="p-new" type="password" autocomplete="new-password" required minlength="10">
+          <button class="btn" style="margin-top:14px" type="submit" data-t="save"></button><p class="err" id="pass-err"></p></form>
+      </details>
+      <div class="bar"><button class="btn ghost" id="logout" type="button" data-t="logout"></button>
+        <button class="btn danger" id="del-acct" type="button" data-t="delete_account"></button></div>
+    </section>
+  </div>
+</div>
+<script>
+"use strict";
+const T = {
+  tr: {
+    login_title: "Ağınıza giriş yapın", signup_title: "Hesap açın",
+    login_lead: "Cihazlarınızı tek bir güvenli ağda birleştirin.", email: "E-posta", password: "Parola",
+    login_btn: "Giriş yap", signup_btn: "Hesap aç", no_account: "Hesabınız yok mu?", signup_link: "Hesap açın",
+    have_account: "Zaten hesabınız var mı?", login_link: "Giriş yapın",
+    join_notice: "Bir cihaz ağınıza katılmak istiyor. Önce giriş yapın.",
+    approve_title: "Cihaz girişi", approve_lead: "“{n}” adlı cihaz ağınıza katılsın mı? Kodun cihazın ekranındakiyle aynı olduğunu kontrol edin.",
+    approve_lead_code: "Cihazınızın ekranındaki kodu girin.", enter_code: "Kod", continue: "Devam",
+    approve_yes: "Cihazı ekle", approve_no: "Reddet", done_yes: "Cihaz eklendi", done_yes_lead: "“{n}” birkaç saniye içinde bağlanacak. Uygulamaya dönebilirsiniz.",
+    done_no: "Giriş reddedildi", done_no_lead: "Cihaz ağınıza eklenmedi.", to_devices: "Cihazlarım",
+    devices: "Cihazlar", add_device: "Cihaz ekle", have_code: "Kodum var",
+    no_devices: "Henüz cihaz yok. Geçit uygulamasında “Hesapla giriş yap”ı seçin, ya da buradan bağlantı oluşturun.",
+    add_lead: "Uygulamada “QR okut” ile tarayın ya da bağlantıyı cihaza gönderin. Bağlantı bir kez gösterilir.",
+    device_name_ph: "ör. telefon", create: "Oluştur", link_label: "Bağlantı adresi", copy: "Kopyala", copied: "Kopyalandı",
+    account: "Hesap", change_pass: "Parolayı değiştir", old_pass: "Şu anki parola", new_pass: "Yeni parola (en az 10 karakter)",
+    save: "Kaydet", saved: "Kaydedildi", logout: "Çıkış yap", delete_account: "Hesabı sil",
+    delete_confirm: "Hesabınız, ağınız ve tüm cihaz bağlantıları kalıcı olarak silinecek. Onaylamak için parolanızı girin:",
+    online: "bağlı", offline: "çevrimdışı", disabled: "devre dışı", disable: "Durdur", enable: "Etkinleştir", remove: "Sil",
+    remove_confirm: "“{n}” ağdan çıkarılsın mı? Bağlantısı hemen kesilir.", net_meta: "{c} cihaz · {o} bağlı",
+    via_udp: "UDP hızlı yol", via_tls: "TLS"
+  },
+  en: {
+    login_title: "Sign in to your network", signup_title: "Create an account",
+    login_lead: "Bring all your devices into one secure network.", email: "Email", password: "Password",
+    login_btn: "Sign in", signup_btn: "Create account", no_account: "No account yet?", signup_link: "Create one",
+    have_account: "Already have an account?", login_link: "Sign in",
+    join_notice: "A device wants to join your network. Sign in first.",
+    approve_title: "Device sign-in", approve_lead: "Let “{n}” join your network? Check that the code matches the one on the device's screen.",
+    approve_lead_code: "Enter the code shown on your device.", enter_code: "Code", continue: "Continue",
+    approve_yes: "Add device", approve_no: "Deny", done_yes: "Device added", done_yes_lead: "“{n}” will connect in a few seconds. You can go back to the app.",
+    done_no: "Sign-in denied", done_no_lead: "The device was not added to your network.", to_devices: "My devices",
+    devices: "Devices", add_device: "Add device", have_code: "I have a code",
+    no_devices: "No devices yet. Choose “Sign in with account” in the Geçit app, or create a link here.",
+    add_lead: "Scan it with “Scan QR” in the app, or send the link to the device. The link is shown once.",
+    device_name_ph: "e.g. phone", create: "Create", link_label: "Connection link", copy: "Copy", copied: "Copied",
+    account: "Account", change_pass: "Change password", old_pass: "Current password", new_pass: "New password (at least 10 characters)",
+    save: "Save", saved: "Saved", logout: "Sign out", delete_account: "Delete account",
+    delete_confirm: "Your account, network and every device link will be deleted for good. Enter your password to confirm:",
+    online: "online", offline: "offline", disabled: "disabled", disable: "Pause", enable: "Enable", remove: "Remove",
+    remove_confirm: "Remove “{n}” from the network? It is disconnected right away.", net_meta: "{c} devices · {o} online",
+    via_udp: "UDP fast path", via_tls: "TLS"
+  }
+};
+let lang = (localStorage.getItem("gecit_lang") || navigator.language || "tr").slice(0, 2) === "en" ? "en" : "tr";
+const $ = id => document.getElementById(id);
+const t = (k, v = {}) => (T[lang][k] || k).replace(/\{(\w)\}/g, (_, x) => v[x] ?? "");
+function applyLang() {
+  document.documentElement.lang = lang;
+  $("lang").textContent = lang === "tr" ? "EN" : "TR";
+  document.querySelectorAll("[data-t]").forEach(e => { e.textContent = t(e.dataset.t); });
+  document.querySelectorAll("[data-ph]").forEach(e => { e.placeholder = t(e.dataset.ph); });
+  setMode(mode);
+  if (me) renderDash();
+}
+$("lang").onclick = () => { lang = lang === "tr" ? "en" : "tr"; try { localStorage.setItem("gecit_lang", lang); } catch (_) {} applyLang(); };
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Gecit": "1" }, body: JSON.stringify(body)
+  });
+  let j = {}; try { j = await r.json(); } catch (_) {}
+  if (!r.ok) { const e = new Error(j.error || r.statusText); e.status = r.status; throw e; }
+  return j;
+}
+const msg = e => { const s = e.message || String(e); const i = s.indexOf(" / "); return i < 0 ? s : (lang === "tr" ? s.slice(0, i) : s.slice(i + 3)); };
+
+function show(v) { ["auth", "approve", "done", "dash"].forEach(x => $("v-" + x).classList.toggle("hidden", x !== v)); }
+const params = new URLSearchParams(location.search);
+let code = params.get("kod") || params.get("code") || "";
+const onLogin = () => location.pathname === "/giris" || location.pathname === "/login";
+
+// --- giriş / kayıt ---
+let mode = "login";
+function setMode(m) {
+  mode = m;
+  $("auth-title").textContent = t(m === "login" ? "login_title" : "signup_title");
+  $("auth-btn").textContent = t(m === "login" ? "login_btn" : "signup_btn");
+  $("sw-text").textContent = t(m === "login" ? "no_account" : "have_account");
+  $("sw-btn").textContent = t(m === "login" ? "signup_link" : "login_link");
+  $("pass").autocomplete = m === "login" ? "current-password" : "new-password";
+  $("auth-err").textContent = "";
+}
+$("sw-btn").onclick = () => setMode(mode === "login" ? "signup" : "login");
+$("f-auth").onsubmit = async ev => {
+  ev.preventDefault();
+  $("auth-btn").disabled = true; $("auth-err").textContent = "";
+  try {
+    await api("/api/v1/" + (mode === "login" ? "login" : "signup"), { email: $("email").value, password: $("pass").value });
+    $("pass").value = "";
+    await route();
+  } catch (e) { $("auth-err").textContent = msg(e); }
+  $("auth-btn").disabled = false;
+};
+
+// --- cihaz onayı ---
+async function showApprove() {
+  show("approve");
+  $("approve-err").textContent = "";
+  $("code-entry").classList.toggle("hidden", !!code);
+  $("code-show").classList.toggle("hidden", !code);
+  if (!code) { $("approve-lead").textContent = t("approve_lead_code"); $("code-in").focus(); return; }
+  try {
+    const r = await api("/api/v1/device/info", { code });
+    $("code-text").textContent = code.toUpperCase();
+    $("approve-lead").textContent = t("approve_lead", { n: r.name });
+    $("approve-yes").dataset.name = r.name;
+  } catch (e) {
+    $("code-show").classList.add("hidden"); $("code-entry").classList.remove("hidden");
+    $("approve-lead").textContent = t("approve_lead_code"); $("approve-err").textContent = msg(e); code = "";
+  }
+}
+$("code-go").onclick = () => { code = $("code-in").value.trim(); if (code) showApprove(); };
+$("code-in").onkeydown = e => { if (e.key === "Enter") $("code-go").click(); };
+async function decide(ok) {
+  $("approve-yes").disabled = $("approve-no").disabled = true;
+  try {
+    const r = await api("/api/v1/device/approve", { code, approve: ok });
+    $("done-title").textContent = t(ok ? "done_yes" : "done_no");
+    $("done-lead").textContent = t(ok ? "done_yes_lead" : "done_no_lead", { n: r.name || "" });
+    code = ""; history.replaceState(null, "", "/");
+    show("done");
+  } catch (e) { $("approve-err").textContent = msg(e); }
+  $("approve-yes").disabled = $("approve-no").disabled = false;
+}
+$("approve-yes").onclick = () => decide(true);
+$("approve-no").onclick = () => decide(false);
+$("to-dash").onclick = () => { history.replaceState(null, "", "/"); route(); };
+$("code-open").onclick = () => { code = ""; showApprove(); };
+
+// --- pano ---
+let me = null, timer = null;
+function renderDash() {
+  $("net-name").textContent = me.network;
+  const on = me.devices.filter(d => d.online).length;
+  $("net-meta").textContent = t("net_meta", { c: me.devices.length, o: on }) + " · " + me.server;
+  $("acct-email").textContent = me.email;
+  const ul = $("devs"); ul.replaceChildren();
+  $("devs-empty").classList.toggle("hidden", me.devices.length > 0);
+  for (const d of me.devices) {
+    const li = document.createElement("li"); li.className = "dev" + (d.disabled ? " off" : "");
+    const dot = document.createElement("span"); dot.className = "dot" + (d.online ? " on" : "");
+    const name = document.createElement("span"); name.className = "name"; name.textContent = d.name;
+    const acts = document.createElement("span"); acts.className = "acts";
+    const b1 = document.createElement("button"); b1.type = "button"; b1.textContent = t(d.disabled ? "enable" : "disable");
+    b1.onclick = async () => { await api("/api/v1/devices/disable", { name: d.name, disabled: !d.disabled }).catch(() => {}); load(); };
+    const b2 = document.createElement("button"); b2.type = "button"; b2.textContent = t("remove");
+    b2.onclick = async () => { if (confirm(t("remove_confirm", { n: d.name }))) { await api("/api/v1/devices/delete", { name: d.name }).catch(() => {}); load(); } };
+    acts.append(b1, b2);
+    const sub = document.createElement("span"); sub.className = "sub";
+    const st = d.disabled ? t("disabled") : d.online ? t("online") + " · " + t(d.udp ? "via_udp" : "via_tls") : t("offline");
+    sub.textContent = d.name + ".gecit  " + d.ip + "  " + st;
+    li.append(dot, name, acts, sub); ul.append(li);
+  }
+}
+async function load() {
+  try { me = await api("/api/v1/me"); renderDash(); }
+  catch (e) { if (e.status === 401) { clearInterval(timer); timer = null; me = null; route(); } }
+}
+$("add-open").onclick = () => { $("add-card").classList.toggle("hidden"); $("add-name").focus(); };
+$("f-add").onsubmit = async ev => {
+  ev.preventDefault(); $("add-err").textContent = "";
+  try {
+    const r = await api("/api/v1/devices/add", { name: $("add-name").value });
+    $("add-qr").innerHTML = r.qr || ""; $("add-uri").value = r.uri; $("add-out").classList.remove("hidden");
+    $("add-name").value = ""; load();
+  } catch (e) { $("add-err").textContent = msg(e); }
+};
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("add-uri").value); } catch (_) { $("add-uri").select(); document.execCommand("copy"); }
+  $("copy").textContent = t("copied"); setTimeout(() => { $("copy").textContent = t("copy"); }, 1500);
+};
+$("f-pass").onsubmit = async ev => {
+  ev.preventDefault(); $("pass-err").textContent = "";
+  try { await api("/api/v1/password", { old: $("p-old").value, new: $("p-new").value }); $("pass-err").textContent = t("saved"); $("p-old").value = $("p-new").value = ""; }
+  catch (e) { $("pass-err").textContent = msg(e); }
+};
+$("logout").onclick = async () => { await api("/api/v1/logout", {}).catch(() => {}); me = null; clearInterval(timer); timer = null; route(); };
+$("del-acct").onclick = async () => {
+  const p = prompt(t("delete_confirm")); if (!p) return;
+  try { await api("/api/v1/account/delete", { password: p }); me = null; clearInterval(timer); timer = null; route(); }
+  catch (e) { alert(msg(e)); }
+};
+
+async function route() {
+  try { me = await api("/api/v1/me"); } catch (_) { me = null; }
+  if (!me) {
+    $("auth-notice").classList.toggle("hidden", !code && !onLogin());
+    show("auth"); $("email").focus(); return;
+  }
+  if (code || onLogin()) { await showApprove(); return; }
+  show("dash"); renderDash();
+  if (!timer) timer = setInterval(load, 5000);
+}
+applyLang();
+route();
+</script>
+</body>
+</html>

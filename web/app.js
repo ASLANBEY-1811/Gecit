@@ -334,6 +334,28 @@
       const p = (s === "connected" || s === "connecting") ? api("disconnect", {}) : api("connect", { profile: $("profile-select").value });
       p.then(refresh, fail).finally(() => { busy = false; });
     };
+    let loginTimer = null;
+    const loginReset = () => { clearInterval(loginTimer); loginTimer = null; $("login-wait").hidden = true; $("login-btn").disabled = false; };
+    const loginPoll = () => api("login/status").then((j) => {
+      if (j.state === "done") { loginReset(); toast(t("login_done") + j.profile); $("profile-select").value = j.profile; refresh(); show("home"); }
+      else if (j.state === "error") { loginReset(); fail(new Error(j.error)); }
+      else if (j.state === "idle") loginReset();
+    }, () => {});
+    $("login-form").onsubmit = (e) => {
+      e.preventDefault();
+      $("login-btn").disabled = true;
+      api("login/start", { server: $("login-server").value }).then((j) => {
+        if (j.state === "error") { loginReset(); fail(new Error(j.error)); return; }
+        $("login-msg").textContent = t("login_wait");
+        $("login-code").textContent = j.code || "";
+        $("login-link").href = j.url || "#";
+        $("login-wait").hidden = false;
+        try { localStorage.setItem("gecit-login-server", $("login-server").value); } catch (x) {}
+        clearInterval(loginTimer); loginTimer = setInterval(loginPoll, 1500);
+      }, (err) => { loginReset(); fail(err); });
+    };
+    $("login-cancel").onclick = () => { api("login/cancel", {}).finally(loginReset); };
+    try { const ls = localStorage.getItem("gecit-login-server"); if (ls) $("login-server").value = ls; } catch (x) {}
     $("import-form").onsubmit = (e) => {
       e.preventDefault();
       api("import", { uri: $("import-uri").value }).then((j) => {

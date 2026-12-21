@@ -53,6 +53,20 @@ final class VPNManager: ObservableObject {
         Task { await save(p) }
     }
 
+    /// Hesapla girişten gelen adresi kaydeder ve bağlanır.
+    func importAndConnect(_ uri: String) async {
+        guard let p = Profile(uri: uri) else { message = String(localized: "bad_link"); return }
+        await save(p)
+        guard let m = manager else { return }
+        if status == .connected || status == .connecting || status == .reasserting { m.connection.stopVPNTunnel() }
+        do {
+            m.isEnabled = true
+            try m.connection.startVPNTunnel()
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
     func setFullTunnel(_ on: Bool) {
         guard var p = profile else { return }
         p.fullTunnel = on

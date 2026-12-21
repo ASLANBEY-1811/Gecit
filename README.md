@@ -94,6 +94,29 @@ Android'de `gecit://` bağlantısına dokunmak profili doğrudan ekler.
 
 Komut satırından: `sudo gecit import 'gecit://…'` ve `sudo gecit connect -profile telefon`.
 
+## Hesaplar: herkes kendi ağını açsın (Tailscale gibi)
+
+Sunucuyu `--accounts` ile kurarsanız (`… | sudo sh -s -- --accounts`) ya da sonradan `sudo gecit accounts -on -open`
+çalıştırırsanız, sunucu bir **web konsolu** da sunar (`https://sunucunuz/`). Herkes e-posta ve parolayla hesap
+açar. Her hesabın **kendi yalıtılmış ağı** vardır: cihazlar, cihaz adları (MagicDNS) ve P2P bağlantılar yalnızca o
+ağın içinde görünür. Başka bir hesabın cihazına hiçbir yoldan paket geçmez (sunucuda, UDP hızlı yolda ve
+cihazların kendi filtresinde ayrı ayrı denetlenir).
+
+Cihaz eklemek için bağlantı adresi kopyalamak gerekmez:
+
+1. Uygulamada **Hesapla giriş yap**'a dokunun ve sunucu adresini yazın.
+2. Tarayıcı açılır. Giriş yapın, ekrandaki kodun cihazdakiyle aynı olduğunu görüp **Cihazı ekle**'ye basın.
+3. Uygulama bağlantıyı kendisi alır ve bağlanır.
+
+Komut satırında: `gecit login vpn.alanadiniz.com`. Gerçek sertifikası olmayan sunucularda kurulumun sonunda
+yazılan `adres#parmakizi` biçimini kullanın (parmak izi: `sudo gecit pin`).
+
+Tarayıcı uyarısı olmasın diye gerçek bir sertifika önerilir:
+`certbot certonly --standalone -d vpn.alanadiniz.com` (önce `systemctl stop gecit`), sonra
+`sudo gecit setcert -cert /etc/letsencrypt/live/…/fullchain.pem -key /etc/letsencrypt/live/…/privkey.pem`.
+Yenilenen sertifika yeniden başlatmadan kullanılır. Parolalar PBKDF2-SHA256 (600.000 tur) ile saklanır,
+giriş denemeleri IP başına sınırlanır.
+
 ## Mesh nasıl çalışır?
 
 ```
@@ -253,6 +276,17 @@ Then paste the link under **Profiles** and tap the arch on **Connection**.
 
 Admin panel: `ssh -L 7778:127.0.0.1:7778 you@server`, then open the `http://127.0.0.1:7778/?key=…` URL
 printed by the installer.
+
+### Accounts (Tailscale-style)
+
+Install with `--accounts` (or run `sudo gecit accounts -on -open`) and the server also serves a web console at
+`https://your-server/`. Anyone can create an account. Each account gets its own isolated network: devices, device
+names and P2P links are visible only inside it, and the server, the UDP fast path and each device's own filter all
+drop traffic between networks. To add a device, tap **Sign in with account** in the app, enter the server address,
+approve the code in the browser, and the app connects by itself (`gecit login vpn.example.com` on the command
+line). For a self-signed server use the `address#fingerprint` form printed by the installer (`sudo gecit pin`).
+A real certificate is recommended: get one with certbot, then `sudo gecit setcert -cert … -key …`; renewals are
+picked up without a restart.
 
 ### Security and limitations
 
