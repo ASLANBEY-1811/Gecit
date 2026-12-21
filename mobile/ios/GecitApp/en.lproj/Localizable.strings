@@ -19,4 +19,11 @@
 "login_open" = "Open browser";
 "cancel" = "Cancel";
 "login_wait" = "Sign in in your browser and approve this code. Geçit connects by itself once you approve.";
-"login_footer" = "Your Geçit server address. For a server without a real certificate add its fingerprint: address#fingerprint";
+"login_footer" = "For a server without a real certificate add its fingerprint: address#fingerprint";
+"tab_login" = "Sign in";
+"tab_signup" = "Create account";
+"email" = "Email";
+"password" = "Password";
+"password_new" = "Password (at least 10 characters)";
+"server" = "Server address";
+"same_account" = "Sign in with the same account on your other devices: they all join the same network automatically.";

@@ -19,4 +19,11 @@
 "login_open" = "Tarayıcıyı aç";
 "cancel" = "Vazgeç";
 "login_wait" = "Tarayıcıda giriş yapıp bu kodu onaylayın. Onaylayınca Geçit kendiliğinden bağlanır.";
-"login_footer" = "Geçit sunucunuzun adresi. Gerçek sertifikası olmayan sunucuda parmak izini ekleyin: adres#parmakizi";
+"login_footer" = "Gerçek sertifikası olmayan sunucuda parmak izini ekleyin: adres#parmakizi";
+"tab_login" = "Giriş yap";
+"tab_signup" = "Hesap oluştur";
+"email" = "E-posta";
+"password" = "Parola";
+"password_new" = "Parola (en az 10 karakter)";
+"server" = "Sunucu adresi";
+"same_account" = "Diğer cihazlarınızda da aynı hesapla giriş yapın: hepsi kendiliğinden aynı ağa katılır.";

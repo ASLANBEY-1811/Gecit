@@ -82,6 +82,10 @@ final class LoginClient: NSObject, URLSessionDelegate {
     }
 
     private func post(_ path: String, _ body: [String: String]) async throws -> (Int, [String: Any]) {
+        try await postAny(path, body)
+    }
+
+    private func postAny(_ path: String, _ body: [String: Any]) async throws -> (Int, [String: Any]) {
         guard let url = URL(string: base + path) else { throw LoginError.address }
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.httpMethod = "POST"
@@ -99,6 +103,16 @@ final class LoginClient: NSObject, URLSessionDelegate {
         }
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         return (http.statusCode, obj)
+    }
+
+    /// Uygulamanın kendi giriş ekranı: e-posta + parola (ya da yeni hesap) ile doğrudan cihaz ekler.
+    func appLogin(email: String, password: String, signup: Bool, device: String, installID: String) async throws -> String {
+        let (code, m) = try await postAny("/api/v1/app/login", ["email": email, "password": password, "signup": signup,
+                                                                "device": device, "install_id": installID])
+        guard code == 200 else { throw LoginError.server(m["error"] as? String ?? "HTTP \(code)") }
+        guard let uri = m["uri"] as? String, let p = Profile(uri: uri) else { throw LoginError.response }
+        if !pin.isEmpty && p.pin != pin { throw LoginError.pinMismatch }
+        return uri
     }
 
     func start(name: String) async throws -> LoginCode {

@@ -102,34 +102,59 @@ struct ContentView: View {
     }
 }
 
-/// Hesapla giriş: sunucu adresi → tarayıcıda onay → otomatik bağlantı.
+/// Hesapla giriş: e-posta + parola. Her cihazda aynı hesapla giriş yapılır, hepsi aynı ağa katılır.
 struct LoginView: View {
     @EnvironmentObject var vpn: VPNManager
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
     @AppStorage("login_server") private var server = ""
-    @State private var code: LoginCode?
+    @AppStorage("login_email") private var email = ""
+    @State private var password = ""
+    @State private var signup = false
+    @State private var busy = false
     @State private var error: String?
     @State private var task: Task<Void, Never>?
+
+    private var installID: String {
+        if let id = UserDefaults.standard.string(forKey: "install_id") { return id }
+        let id = UUID().uuidString
+        UserDefaults.standard.set(id, forKey: "install_id")
+        return id
+    }
 
     var body: some View {
         NavigationView {
             Form {
-                if let c = code {
-                    Section {
-                        Text("login_wait").foregroundStyle(.secondary)
-                        Text(c.userCode).font(.system(.largeTitle, design: .monospaced)).frame(maxWidth: .infinity)
-                        Button("login_open") { openURL(c.url) }
-                        ProgressView().frame(maxWidth: .infinity)
+                Section {
+                    Picker("", selection: $signup) {
+                        Text("tab_login").tag(false)
+                        Text("tab_signup").tag(true)
                     }
-                } else {
-                    Section(footer: Text("login_footer")) {
-                        TextField("vpn.ornek.com", text: $server)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        Button("login_go") { start() }.disabled(server.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
+                    .pickerStyle(.segmented)
                 }
-                if let e = error { Text(e).foregroundStyle(.red) }
+                Section(footer: Text("same_account")) {
+                    TextField("email", text: $email)
+                        .textContentType(.emailAddress).keyboardType(.emailAddress)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField(LocalizedStringKey(signup ? "password_new" : "password"), text: $password)
+                        .textContentType(signup ? .newPassword : .password)
+                }
+                Section(header: Text("server"), footer: Text("login_footer")) {
+                    TextField("vpn.ornek.com", text: $server)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                }
+                if let e = error { Section { Text(e).foregroundStyle(.red) } }
+                Section {
+                    Button {
+                        start()
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if busy { ProgressView() } else { Text(LocalizedStringKey(signup ? "tab_signup" : "tab_login")).bold() }
+                            Spacer()
+                        }
+                    }
+                    .disabled(busy || email.isEmpty || password.isEmpty || server.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
             }
             .navigationTitle(Text("login_btn"))
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("cancel") { task?.cancel(); dismiss() } } }
@@ -139,19 +164,19 @@ struct LoginView: View {
 
     private func start() {
         error = nil
+        busy = true
         task?.cancel()
         task = Task {
+            defer { busy = false }
             do {
                 let client = try LoginClient(target: server)
-                let c = try await client.start(name: UIDevice.current.name)
-                code = c
-                openURL(c.url)
-                let uri = try await client.wait(c)
+                let uri = try await client.appLogin(email: email.trimmingCharacters(in: .whitespaces), password: password,
+                                                    signup: signup, device: UIDevice.current.name, installID: installID)
+                password = ""
                 await vpn.importAndConnect(uri)
                 dismiss()
             } catch is CancellationError {
             } catch {
-                code = nil
                 self.error = error.localizedDescription
             }
         }
