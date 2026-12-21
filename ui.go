@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"embed"
@@ -221,6 +222,24 @@ func (u *uiServer) api(w http.ResponseWriter, r *http.Request) {
 					u.eng.Connect(name, c, func(nc ClientConfig) error { return u.profiles.Save(name, nc) })
 				}
 			})
+		case "login/app":
+			pw, _ := body["password"].(string) // parola kırpılmaz
+			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+			var uri, name string
+			uri, err = appLogin(ctx, str("server"), str("email"), pw, str("signup") == "1", deviceHostname(), installID(u.dir))
+			cancel()
+			if err == nil {
+				name, err = u.profiles.Import(uri, "")
+			}
+			if err == nil {
+				st := loadSettings(u.dir)
+				st.LastProfile = name
+				saveSettings(u.dir, st)
+				if c, e := u.profiles.Get(name); e == nil {
+					u.eng.Connect(name, c, func(nc ClientConfig) error { return u.profiles.Save(name, nc) })
+				}
+				res = map[string]string{"profile": name}
+			}
 		case "login/status":
 			res = u.login.snapshot()
 		case "login/cancel":

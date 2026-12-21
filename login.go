@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -263,4 +264,40 @@ func (l *uiLogin) stop() {
 	}
 	l.State = "idle"
 	l.mu.Unlock()
+}
+
+// appLogin: e-posta + parola (ya da yeni hesap) ile doğrudan giriş; gecit:// adresini döner.
+// installID aynı kaldıkça sunucu yeni cihaz açmaz (tekrar giriş aynı cihazı kullanır).
+func appLogin(ctx context.Context, server, email, pass string, signup bool, device, installID string) (string, error) {
+	t, err := parseLoginTarget(server)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		URI string `json:"uri"`
+	}
+	if _, err := t.post(ctx, t.client(), "/api/v1/app/login", map[string]any{
+		"email": email, "password": pass, "signup": signup, "device": device, "install_id": installID,
+	}, &out); err != nil {
+		return "", err
+	}
+	cc, err := parseClientURI(out.URI)
+	if err != nil {
+		return "", errors.New("sunucudan geçersiz yanıt / invalid server response")
+	}
+	if t.pin != "" && !strings.EqualFold(cc.PinSHA256, t.pin) {
+		return "", errPinMismatch
+	}
+	return out.URI, nil
+}
+
+// installID: bu bilgisayardaki kurulumun kalıcı kimliği.
+func installID(dir string) string {
+	p := filepath.Join(dir, "install-id")
+	if b, err := os.ReadFile(p); err == nil && len(strings.TrimSpace(string(b))) >= 16 {
+		return strings.TrimSpace(string(b))
+	}
+	id := randHex(16)
+	os.WriteFile(p, []byte(id), 0o600)
+	return id
 }

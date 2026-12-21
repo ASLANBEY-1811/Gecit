@@ -336,6 +336,33 @@
       const p = (s === "connected" || s === "connecting") ? api("disconnect", {}) : api("connect", { profile: $("profile-select").value });
       p.then(refresh, fail).finally(() => { busy = false; });
     };
+    // Hesapla giriş: e-posta + parola (aynı hesap = aynı ağ)
+    let signup = false;
+    const acctMode = (v) => {
+      signup = v;
+      $("acct-tab-login").classList.toggle("on", !v);
+      $("acct-tab-signup").classList.toggle("on", v);
+      $("acct-pass-label").textContent = t(v ? "password_new" : "password");
+      $("acct-pass").autocomplete = v ? "new-password" : "current-password";
+      $("acct-btn").textContent = t(v ? "tab_signup" : "tab_login");
+    };
+    $("acct-tab-login").onclick = () => acctMode(false);
+    $("acct-tab-signup").onclick = () => acctMode(true);
+    try {
+      const sv = localStorage.getItem("gecit-login-server"); if (sv) $("acct-server").value = sv;
+      const em = localStorage.getItem("gecit-login-email"); if (em) $("acct-email").value = em;
+    } catch (x) {}
+    $("acct-form").onsubmit = (e) => {
+      e.preventDefault();
+      const b = $("acct-btn"); b.disabled = true; b.textContent = t("working");
+      api("login/app", { server: $("acct-server").value, email: $("acct-email").value, password: $("acct-pass").value, signup: signup ? "1" : "0" })
+        .then((j) => {
+          try { localStorage.setItem("gecit-login-server", $("acct-server").value); localStorage.setItem("gecit-login-email", $("acct-email").value); } catch (x) {}
+          $("acct-pass").value = "";
+          toast(t("login_done") + j.profile); refresh(); show("home");
+        }, fail)
+        .finally(() => { b.disabled = false; acctMode(signup); });
+    };
     let loginTimer = null;
     const loginReset = () => { clearInterval(loginTimer); loginTimer = null; $("login-wait").hidden = true; $("login-btn").disabled = false; };
     const loginPoll = () => api("login/status").then((j) => {

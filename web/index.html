@@ -61,26 +61,44 @@
 
   <section class="view" data-view="profiles" hidden>
     <h2 data-i18n="profiles">Profiller</h2>
-    <form class="import" id="login-form">
-      <label for="login-server" data-i18n="login_label">Hesabınızla giriş yapın: sunucu adresini yazın</label>
-      <div class="row">
-        <input id="login-server" placeholder="vpn.ornek.com" autocomplete="url" spellcheck="false" required>
-        <button class="btn primary" type="submit" id="login-btn" data-i18n="login_btn">Giriş yap</button>
+    <form class="import acct" id="acct-form">
+      <div class="seg" role="tablist">
+        <button type="button" class="on" id="acct-tab-login" data-i18n="tab_login">Giriş yap</button>
+        <button type="button" id="acct-tab-signup" data-i18n="tab_signup">Hesap oluştur</button>
       </div>
-      <div class="login-wait" id="login-wait" hidden>
-        <p id="login-msg"></p>
-        <p class="login-code" id="login-code"></p>
-        <p><a id="login-link" href="#" target="_blank" rel="noopener" data-i18n="login_open">Tarayıcıda aç</a> ·
-          <button type="button" class="linkbtn" id="login-cancel" data-i18n="cancel">Vazgeç</button></p>
-      </div>
+      <label for="acct-email" data-i18n="email">E-posta</label>
+      <input id="acct-email" type="email" autocomplete="email" placeholder="ad@ornek.com" required>
+      <label for="acct-pass" id="acct-pass-label" data-i18n="password">Parola</label>
+      <input id="acct-pass" type="password" autocomplete="current-password" required>
+      <label for="acct-server" data-i18n="server">Sunucu adresi</label>
+      <input id="acct-server" placeholder="vpn.ornek.com" autocomplete="url" spellcheck="false" required>
+      <p class="hint" data-i18n="server_help">Gerçek sertifikası olmayan sunucuda parmak izini ekleyin: adres#parmakizi</p>
+      <button class="btn primary wide" type="submit" id="acct-btn" data-i18n="tab_login">Giriş yap</button>
+      <p class="hint" data-i18n="same_account">Diğer cihazlarınızda da aynı hesapla giriş yapın: hepsi kendiliğinden aynı ağa katılır.</p>
     </form>
-    <form class="import" id="import-form">
-      <label for="import-uri" data-i18n="import_label">Sunucu yöneticisinden aldığınız bağlantı adresini yapıştırın</label>
-      <div class="row">
-        <input id="import-uri" placeholder="gecit://…" autocomplete="off" spellcheck="false" required>
-        <button class="btn primary" type="submit" data-i18n="add">Ekle</button>
-      </div>
-    </form>
+    <details class="import more-ways">
+      <summary data-i18n="more_ways">Diğer yollar</summary>
+      <form id="login-form">
+        <label for="login-server" data-i18n="login_label">Tarayıcıda kodla giriş: sunucu adresini yazın</label>
+        <div class="row">
+          <input id="login-server" placeholder="vpn.ornek.com" autocomplete="url" spellcheck="false" required>
+          <button class="btn" type="submit" id="login-btn" data-i18n="login_btn">Kod al</button>
+        </div>
+        <div class="login-wait" id="login-wait" hidden>
+          <p id="login-msg"></p>
+          <p class="login-code" id="login-code"></p>
+          <p><a id="login-link" href="#" target="_blank" rel="noopener" data-i18n="login_open">Tarayıcıda aç</a> ·
+            <button type="button" class="linkbtn" id="login-cancel" data-i18n="cancel">Vazgeç</button></p>
+        </div>
+      </form>
+      <form id="import-form">
+        <label for="import-uri" data-i18n="import_label">Sunucu yöneticisinden aldığınız bağlantı adresini yapıştırın</label>
+        <div class="row">
+          <input id="import-uri" placeholder="gecit://…" autocomplete="off" spellcheck="false" required>
+          <button class="btn primary" type="submit" data-i18n="add">Ekle</button>
+        </div>
+      </form>
+    </details>
     <ul class="profiles" id="profiles"></ul>
     <h3 data-i18n="app_settings">Uygulama</h3>
     <label class="switch-row">
