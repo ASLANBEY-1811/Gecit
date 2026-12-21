@@ -27,7 +27,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName(if (ks != null) "release" else "debug")
         }
     }
@@ -37,4 +37,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 }
-// Harici kütüphane yok: yalnızca Android SDK. / No third-party dependencies.
+dependencies {
+    // X25519 ve ML-KEM-768 (FIPS 203) için. Android'in yerleşik kripto API'sinde ML-KEM yok.
+    implementation("org.bouncycastle:bcprov-jdk18on:1.80")
+}

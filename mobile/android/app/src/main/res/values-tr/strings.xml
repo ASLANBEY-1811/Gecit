@@ -22,4 +22,6 @@
     <string name="pin_failed">Sunucu sertifikası eşleşmiyor. Bağlantı dinleniyor olabilir.</string>
     <string name="profile_label">Profil: %1$s</string>
     <string name="change">Bağlantıyı değiştir</string>
+    <string name="via_udp">UDP hızlı yol</string>
+    <string name="via_tls">TLS (HTTPS görünümlü)</string>
 </resources>

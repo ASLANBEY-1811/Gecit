@@ -9,8 +9,12 @@ import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import app.gecit.proto.MeshCrypto
+import app.gecit.proto.ServerUdp
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.DatagramSocket
+import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -23,6 +27,7 @@ class GecitVpnService : VpnService() {
         @Volatile var state = State.DISCONNECTED
         @Volatile var error: String? = null
         @Volatile var tunnelIp: String? = null
+        @Volatile var udpActive = false
         val rx = AtomicLong()
         val tx = AtomicLong()
     }
@@ -31,6 +36,12 @@ class GecitVpnService : VpnService() {
     private var worker: Thread? = null
     @Volatile private var tun: ParcelFileDescriptor? = null
     private val current = AtomicReference<TunnelConnection?>()
+    // UDP hızlı yol: kontrol kanalı sunucunun anahtarını bildirir, ServerUdp şifreli UDP oturumunu yürütür.
+    @Volatile private var control: MeshControl? = null
+    @Volatile private var udp: ServerUdp? = null
+    @Volatile private var udpServerKey: ByteArray? = null
+    private val tunWriteLock = Any()
+    @Volatile private var tunOut: FileOutputStream? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISCONNECT) { stop(); return START_NOT_STICKY }
@@ -48,6 +59,8 @@ class GecitVpnService : VpnService() {
 
     private fun stop() {
         running = false
+        control?.stop(); control = null
+        udp?.close(); udp = null; udpActive = false
         current.getAndSet(null)?.close()
         worker?.interrupt()
         try { tun?.close() } catch (_: Exception) {}
@@ -67,7 +80,9 @@ class GecitVpnService : VpnService() {
                 conn = TunnelConnection.open(p) { protect(it) }
                 if (tun == null) {
                     tun = establish(p, conn.info) ?: throw java.io.IOException("VPN permission missing")
+                    tunOut = FileOutputStream(tun!!.fileDescriptor)
                     startTunReader(tun!!)
+                    startUdp(p)
                 }
                 current.set(conn)
                 tunnelIp = conn.info.address
@@ -124,6 +139,9 @@ class GecitVpnService : VpnService() {
                     val n = inp.read(buf)
                     if (n <= 0) continue
                     if (buf[0].toInt() ushr 4 != 4) continue // IPv6: düşür
+                    // Önce UDP hızlı yol; yoksa TLS tüneli.
+                    val u = udp
+                    if (u != null && u.send(buf, n)) { tx.addAndGet(n.toLong()); continue }
                     val c = current.get() ?: continue
                     try { c.send(buf, n); tx.addAndGet(n.toLong()) } catch (e: Exception) { c.close() }
                 }
@@ -131,8 +149,41 @@ class GecitVpnService : VpnService() {
         }, "gecit-tun").start()
     }
 
+    private fun writeTun(b: ByteArray, len: Int) {
+        val out = tunOut ?: return
+        synchronized(tunWriteLock) { out.write(b, 0, len) }
+    }
+
+    /** UDP hızlı yolu başlatır: sunucu anahtarı kontrol kanalından gelir. */
+    private fun startUdp(p: Profile) {
+        val static = MeshCrypto.KeyPair.generate()
+        val ctl = MeshControl(p, { protect(it) }, static.pub) { hello ->
+            if (udpServerKey?.contentEquals(hello.serverKey) == true) return@MeshControl
+            udp?.close()
+            try {
+                val s = DatagramSocket()
+                protect(s)
+                val u = ServerUdp(s, InetSocketAddress(p.host, hello.udpPort), hello.serverKey, static) { plain ->
+                    rx.addAndGet(plain.size.toLong())
+                    try { writeTun(plain, plain.size) } catch (_: Exception) {}
+                }
+                udp = u
+                udpServerKey = hello.serverKey
+                u.start()
+            } catch (_: Exception) {}
+        }
+        control = ctl
+        Thread({ ctl.loop() }, "gecit-control").apply { isDaemon = true; start() }
+        Thread({ // arayüz için durum
+            while (running) {
+                udpActive = udp?.active() == true
+                try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
+            }
+            udpActive = false
+        }, "gecit-udp-status").apply { isDaemon = true; start() }
+    }
+
     private fun pump(c: TunnelConnection, fd: ParcelFileDescriptor) {
-        val out = FileOutputStream(fd.fileDescriptor)
         val ka = Thread({
             try { while (true) { Thread.sleep(20_000); c.keepalive() } } catch (_: Exception) {}
         }, "gecit-keepalive").apply { isDaemon = true; start() }
@@ -142,7 +193,7 @@ class GecitVpnService : VpnService() {
                 val n = c.receive(buf)
                 if (n == 0) continue
                 rx.addAndGet(n.toLong())
-                out.write(buf, 0, n)
+                writeTun(buf, n)
             }
         } finally { ka.interrupt() }
     }

@@ -77,8 +77,8 @@ class TunnelConnection(private val socket: SSLSocket, val info: TunnelInfo, priv
             return b.toString(Charsets.UTF_8.name())
         }
 
-        /** protect: soketi VPN dışına alır (VpnService.protect). */
-        fun open(p: Profile, protect: (Socket) -> Boolean): TunnelConnection {
+        /** TLS 1.3 bağlantısı + sertifika parmak izi doğrulaması (tünel ve kontrol kanalı için). */
+        fun openTls(p: Profile, protect: (Socket) -> Boolean): SSLSocket {
             val raw = Socket()
             if (!protect(raw)) throw IOException("protect failed")
             raw.tcpNoDelay = true
@@ -101,6 +101,14 @@ class TunnelConnection(private val socket: SSLSocket, val info: TunnelInfo, priv
                 while (c != null) { if (c is PinException) throw c; c = c.cause }
                 throw e
             }
+            return s
+        }
+
+        internal fun readLineFrom(i: InputStream): String = readLine(i)
+
+        /** protect: soketi VPN dışına alır (VpnService.protect). */
+        fun open(p: Profile, protect: (Socket) -> Boolean): TunnelConnection {
+            val s = openTls(p, protect)
             s.outputStream.write(("GET /ws HTTP/1.1\r\nHost: ${p.sni}\r\nUser-Agent: Mozilla/5.0\r\n" +
                 "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n" +
                 "Authorization: Bearer ${p.token}\r\n\r\n").toByteArray())

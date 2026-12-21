@@ -24,4 +24,6 @@
     <string name="pin_failed">Server certificate doesn\'t match. Someone may be intercepting the connection.</string>
     <string name="profile_label">Profile: %1$s</string>
     <string name="change">Change link</string>
+    <string name="via_udp">UDP fast path</string>
+    <string name="via_tls">TLS (HTTPS-looking)</string>
 </resources>
