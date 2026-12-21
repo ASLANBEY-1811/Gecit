@@ -106,6 +106,72 @@
     } catch (e) {}
   }
 
+  // ---------------- canlı hız grafiği ----------------
+  const hist = { down: [], up: [], t: 0, rx: 0, tx: 0 };
+  function rate(st) {
+    const now = performance.now();
+    if (st.state !== "connected") { hist.down = []; hist.up = []; hist.t = 0; return [0, 0]; }
+    let d = 0, u = 0;
+    if (hist.t && st.rx >= hist.rx && st.tx >= hist.tx) {
+      const dt = (now - hist.t) / 1000;
+      d = (st.rx - hist.rx) * 8 / dt; u = (st.tx - hist.tx) * 8 / dt;
+      hist.down.push(d); hist.up.push(u);
+      if (hist.down.length > 80) { hist.down.shift(); hist.up.shift(); }
+    }
+    hist.t = now; hist.rx = st.rx; hist.tx = st.tx;
+    return [d, u];
+  }
+  function bits(n) {
+    const u = ["bit/s", "Kbit/s", "Mbit/s", "Gbit/s"]; let i = 0;
+    while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+    return [n < 10 && i ? n.toFixed(1) : Math.round(n).toString(), u[i]];
+  }
+  function drawChart() {
+    const c = $("chart"), dpr = window.devicePixelRatio || 1;
+    const w = c.clientWidth, h = c.clientHeight;
+    if (!w) return;
+    if (c.width !== w * dpr) { c.width = w * dpr; c.height = h * dpr; }
+    const g = c.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    const css = getComputedStyle(document.documentElement);
+    const line = css.getPropertyValue("--line").trim();
+    g.strokeStyle = line; g.lineWidth = 1;
+    for (let y = 0.5; y < h; y += h / 3) { g.beginPath(); g.moveTo(0, Math.round(y) + 0.5); g.lineTo(w, Math.round(y) + 0.5); g.stroke(); }
+    const max = Math.max(1e5, ...hist.down, ...hist.up) * 1.15;
+    const n = 80, step = w / (n - 1);
+    [["down", "--tile", true], ["up", "--cobalt", false]].forEach(([k, v, fill]) => {
+      const s = hist[k]; if (s.length < 2) return;
+      const col = css.getPropertyValue(v).trim();
+      g.beginPath();
+      s.forEach((val, i) => { const x = (n - s.length + i) * step, y = h - 2 - (val / max) * (h - 6); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+      g.strokeStyle = col; g.lineWidth = 2; g.lineJoin = "round"; g.stroke();
+      if (fill) {
+        g.lineTo(w, h); g.lineTo((n - s.length) * step, h); g.closePath();
+        const gr = g.createLinearGradient(0, 0, 0, h);
+        gr.addColorStop(0, col + "55"); gr.addColorStop(1, col + "00");
+        g.fillStyle = gr; g.fill();
+      }
+    });
+  }
+
+  // ---------------- bildirimler ----------------
+  let prevState = null;
+  function notifyOn() { try { return localStorage.getItem("gecit-notify") !== "0"; } catch (e) { return true; } }
+  function maybeNotify(st) {
+    if (prevState && prevState !== st.state && notifyOn() && "Notification" in window && Notification.permission === "granted") {
+      if (prevState === "connected" && st.state === "connecting") new Notification("Geçit", { body: t("n_lost"), icon: "/icon.svg" });
+      if (prevState === "connecting" && st.state === "connected" && hist.wasLost) new Notification("Geçit", { body: t("n_back"), icon: "/icon.svg" });
+    }
+    if (st.state === "connecting" && prevState === "connected") hist.wasLost = true;
+    if (st.state === "disconnected") hist.wasLost = false;
+    prevState = st.state;
+  }
+
+  function copyText(v, msg) {
+    (navigator.clipboard ? navigator.clipboard.writeText(v) : Promise.reject()).then(() => toast(msg), () => toast(v));
+  }
+
   // ---------------- istemci ----------------
   function renderClient(d) {
     const st = d.status, gate = $("gate");
@@ -132,6 +198,20 @@
     sel.disabled = st.state !== "disconnected" && st.state !== "error";
 
     const on = st.state === "connected";
+    maybeNotify(st);
+    const [dr, ur] = rate(st);
+    const [dv, du] = bits(dr), [uv, uu] = bits(ur);
+    $("r-down").textContent = on ? dv : "0"; $("r-down-u").textContent = du;
+    $("r-up").textContent = on ? uv : "0"; $("r-up-u").textContent = uu;
+    drawChart();
+    const q = $("quality");
+    q.hidden = !(on && st.rtt_ms);
+    if (on && st.rtt_ms) {
+      const avg = st.rtt_avg_ms || st.rtt_ms;
+      q.dataset.q = avg < 60 ? "great" : avg < 150 ? "good" : "poor";
+      $("quality-text").textContent = t("q_" + q.dataset.q) + " · " + (st.rtt_ms < 1 ? "<1" : Math.round(st.rtt_ms)) + " " + t("ms");
+    }
+    $("s-name").textContent = on && st.dns_name ? st.dns_name : "";
     $("s-ip").textContent = on ? st.ip : "—";
     $("s-dur").textContent = on ? dur((Date.now() - Date.parse(st.since)) / 1000) : "—";
     $("s-rx").textContent = on ? bytes(st.rx) : "—";
@@ -141,17 +221,48 @@
     // cihazlar
     const peers = $("peers"); peers.textContent = "";
     const prof = d.profiles.find((p) => p.name === sel.value);
+    const domain = st.dns_name ? st.dns_name.slice(st.dns_name.indexOf(".") + 1) : "";
+    const exitLine = $("exit-line");
+    exitLine.hidden = !(on && st.mesh && st.full_tunnel);
+    if (on && st.mesh) {
+      exitLine.textContent = st.mesh.exit ? t(st.mesh.exit_active ? "exit_via" : "exit_wait", st.mesh.exit) : t("exit_server");
+    }
     if (!st.mesh) {
       $("mesh-self").textContent = prof && !prof.mesh ? t("mesh_off_profile") : t("offline_mesh");
     } else {
-      $("mesh-self").textContent = st.mesh.public ? t("public_ep") + st.mesh.public : "";
+      $("mesh-self").textContent = (st.dns_name ? t("this_device") + st.dns_name : "") + (st.mesh.public ? "  ·  " + t("public_ep") + st.mesh.public : "");
       if (!st.mesh.peers.length) peers.appendChild(el("li", "empty", t("no_peers")));
       st.mesh.peers.forEach((p) => {
-        const li = el("li");
-        li.appendChild(el("span", "name", p.name));
-        li.appendChild(el("span", "badge " + (p.direct ? "direct" : "relay"), p.direct ? t("direct") : t("relay")));
-        const meta = p.ip + (p.direct ? "  ·  " + p.endpoint + "  ·  ↓ " + bytes(p.rx) + "  ↑ " + bytes(p.tx) : "");
-        li.appendChild(el("span", "meta", meta));
+        const li = el("li", st.mesh.exit === p.name ? "is-exit" : "");
+        const top = el("div", "top");
+        top.appendChild(el("span", "name", p.name));
+        const badges = el("span");
+        if (p.can_exit) { badges.appendChild(el("span", "badge on", t("exit_badge"))); badges.appendChild(document.createTextNode(" ")); }
+        badges.appendChild(el("span", "badge " + (p.direct ? "direct" : "relay"), p.direct ? t("direct") : t("relay")));
+        top.appendChild(badges);
+        li.appendChild(top);
+        const addr = el("div", "addr");
+        const full = domain ? p.name.toLowerCase() + "." + domain : p.ip;
+        addr.appendChild(el("span", "", full));
+        if (domain) addr.appendChild(el("span", "", "· " + p.ip));
+        const cp = el("button", "copy", "⧉"); cp.type = "button"; cp.title = t("copy");
+        cp.onclick = () => copyText(full, t("copied_addr"));
+        addr.appendChild(cp);
+        li.appendChild(addr);
+        const meta = [];
+        if (p.direct && p.rtt_ms) meta.push((p.rtt_ms < 1 ? "<1" : Math.round(p.rtt_ms)) + " " + t("ms") + " " + t("rtt"));
+        if (p.direct) meta.push("↓ " + bytes(p.rx) + "  ↑ " + bytes(p.tx));
+        if (meta.length) li.appendChild(el("div", "meta", meta.join("  ·  ")));
+        if (p.can_exit) {
+          const using = st.mesh.exit === p.name;
+          const b = el("button", "btn small " + (using ? "" : "primary"), using ? t("stop_exit") : t("use_exit"));
+          b.type = "button";
+          b.onclick = () => {
+            if (!st.full_tunnel && !using) { toast(t("exit_needs_full")); return; }
+            api("exit", { name: using ? "" : p.name }).then(refresh, fail);
+          };
+          li.appendChild(b);
+        }
         peers.appendChild(li);
       });
     }
@@ -174,7 +285,7 @@
         acts.appendChild(delb); li.appendChild(acts);
         li.appendChild(el("span", "meta", p.server));
         const opts = el("div", "opts");
-        [["full_tunnel", "full_tunnel"], ["mesh", "mesh_opt"], ["set_dns", "dns_opt"], ["block_ipv6", "ipv6_opt"]].forEach(([k, lk]) => {
+        [["full_tunnel", "full_tunnel"], ["mesh", "mesh_opt"], ["set_dns", "dns_opt"], ["block_ipv6", "ipv6_opt"], ["offer_exit", "offer_exit_opt"]].forEach(([k, lk]) => {
           const lab = el("label", "chk"), cb = el("input");
           cb.type = "checkbox"; cb.checked = !!p[k];
           cb.onchange = () => api("profile/update", { name: p.name, [k]: cb.checked })
@@ -188,6 +299,8 @@
       if (!d.profiles.length) list.appendChild(el("li", "empty", t("no_profiles")));
     }
     $("autoconnect").checked = !!d.settings.auto_connect;
+    $("autostart").checked = !!d.settings.autostart;
+    $("notify").checked = notifyOn();
   }
 
   function initClient() {
@@ -203,6 +316,7 @@
       if (busy || !last) return;
       busy = true;
       const s = last.status.state;
+      if (notifyOn() && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
       const p = (s === "connected" || s === "connecting") ? api("disconnect", {}) : api("connect", { profile: $("profile-select").value });
       p.then(refresh, fail).finally(() => { busy = false; });
     };
@@ -214,6 +328,12 @@
       }, fail);
     };
     $("autoconnect").onchange = (e) => api("settings", { auto_connect: e.target.checked }).catch(fail);
+    $("autostart").onchange = (e) => api("settings", { autostart: e.target.checked }).then(refresh, (err) => { e.target.checked = !e.target.checked; fail(err); });
+    $("notify").onchange = (e) => {
+      try { localStorage.setItem("gecit-notify", e.target.checked ? "1" : "0"); } catch (x) {}
+      if (e.target.checked && "Notification" in window) Notification.requestPermission();
+    };
+    window.addEventListener("resize", drawChart);
   }
 
   // ---------------- sunucu ----------------
@@ -243,7 +363,7 @@
       mk(u.disabled ? t("enable") : t("disable"), "ghost", () => api("users/disable", { name: u.name, disabled: !u.disabled }).then(refresh, fail));
       mk(t("reset"), "ghost", async () => {
         if (!(await confirmBox(t("reset_q", u.name), t("reset")))) return;
-        api("users/reset", { name: u.name }).then((j) => { share(u.name, j.uri); refresh(); }, fail);
+        api("users/reset", { name: u.name }).then((j) => { share(u.name, j.uri, j.qr); refresh(); }, fail);
       });
       mk(t("remove"), "ghost warn", async () => {
         if (!(await confirmBox(t("del_user_q", u.name), t("remove")))) return;
@@ -259,13 +379,15 @@
     d.mesh.forEach((n) => {
       const li = el("li");
       li.appendChild(el("span", "name", n.name));
-      li.appendChild(el("span", "badge on", n.ip));
+      li.appendChild(el("span", "badge on", n.ip + (n.exit ? " · " + t("exit_badge") : "")));
       li.appendChild(el("span", "meta", (n.endpoints || []).join(", ") + "  ·  " + t("last_seen") + ago(n.seen)));
       nodes.appendChild(li);
     });
   }
 
-  function share(name, uri) {
+  function share(name, uri, qr) {
+    $("share-qr").hidden = !qr;
+    if (qr) $("share-qr").src = qr;
     $("share-text").textContent = t("share_for", name);
     $("share-uri").value = uri;
     $("share").hidden = false;
@@ -276,7 +398,7 @@
     $("add-user").onsubmit = (e) => {
       e.preventDefault();
       const name = $("new-user").value.trim();
-      api("users/add", { name }).then((j) => { $("new-user").value = ""; share(name, j.uri); refresh(); }, fail);
+      api("users/add", { name }).then((j) => { $("new-user").value = ""; share(name, j.uri, j.qr); refresh(); }, fail);
     };
     $("copy-uri").onclick = () => {
       const v = $("share-uri").value;

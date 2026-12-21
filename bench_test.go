@@ -156,7 +156,7 @@ func BenchmarkTunnelTLS(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	go tunReader(src, out, mesh.Load, &tx)
-	go pump(ctx, c, br, src, out, &rx)
+	go pump(ctx, c, br, src, out, &rx, nil)
 	time.Sleep(time.Second)
 	src.Close()
 	b.StopTimer()

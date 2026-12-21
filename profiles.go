@@ -157,6 +157,7 @@ func sanitizeName(n string) string {
 type appSettings struct {
 	LastProfile string `json:"last_profile"`
 	AutoConnect bool   `json:"auto_connect"`
+	Autostart   bool   `json:"autostart"`
 }
 
 func loadSettings(dir string) appSettings {

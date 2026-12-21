@@ -25,7 +25,10 @@ Geçit iki işi tek programda yapar:
 | Sertifika doğrulama | SHA-256 parmak izi sabitleme (pinning): ortadaki adam saldırısına karşı |
 | Gizlenme | Doğru anahtarı olmayan herkes sıradan bir nginx sitesi görür |
 | Sızıntı koruması | DNS sunucu üzerinden, IPv6 engellenir, sunucu rotası ayrı tutulur |
-| Arayüz | Türkçe / İngilizce, açık / koyu tema, mobil uyumlu |
+| Arayüz | Türkçe / İngilizce, açık / koyu tema, canlı hız grafiği, bağlantı kalitesi (ping), bildirimler |
+| Cihaz adları | `laptop.gecit`, `ev-pc.gecit` gibi adlarla erişim (MagicDNS) |
+| Çıkış noktası | İnternete sunucu yerine evdeki bir Linux cihaz üzerinden çıkma (exit node) |
+| Kolay kurulum | QR kodla telefon ekleme, Windows tepsi simgesi, bilgisayar açılınca otomatik başlama |
 | Platformlar | Sunucu: Linux · Masaüstü: Linux, Windows, macOS · Mobil: Android, iOS (kaynak kod) |
 | Bağımlılık | Yok. Tek dosya, yalnızca Go standart kütüphanesi |
 
@@ -49,7 +52,9 @@ sudo systemctl reload gecit
 
 Ekranda `gecit://…` ile başlayan bir **bağlantı adresi** çıkar. Bunu cihaza gönderin.
 
-**Yönetim paneli** (kullanıcı ekle/sil, kim bağlı, trafik): kendi bilgisayarınızdan
+Yönetim panelinden kullanıcı eklerseniz bir **QR kod** da çıkar: telefonun kamerasıyla okutmanız yeterli.
+
+**Yönetim paneli** (kullanıcı ekle/sil, QR kod, kim bağlı, trafik): kendi bilgisayarınızdan
 
 ```sh
 ssh -L 7778:127.0.0.1:7778 kullanici@sunucu
@@ -95,6 +100,24 @@ Komut satırından: `sudo gecit import 'gecit://…'` ve `sudo gecit connect -pr
 Yalnızca mesh istiyorsanız (internetiniz normal yolundan gitsin), profilde **Tüm trafik VPN'den**
 seçeneğini kapatın.
 
+### Cihaz adları (MagicDNS)
+
+Her cihaz, yönetim panelindeki adıyla bulunur: `ssh kullanici@ev-pc.gecit`, `http://nas.gecit:8080`.
+Sunucunun kendisi `sunucu.gecit`'tir. Ad çözümlemesi sunucu üzerinden şifreli yapılır.
+Tam tünelde tüm DNS sorgularınız da sunucu üzerinden gider. Bölünmüş tünelde yalnızca `.gecit` adları gider.
+Kapatmak için `server.json`'a `"magic_dns": false` ekleyin.
+
+### Çıkış noktası (exit node)
+
+İnternete sunucunun değil, örneğin **evinizin** bağlantısından çıkmak için:
+
+1. Evdeki Linux cihazda (bilgisayar, Raspberry Pi) Geçit'i açın. **Profiller**'de **Tüm trafik VPN'den**
+   kapalı, **Bu cihazı çıkış noktası yap** açık olsun.
+2. Dışarıdaki cihazda **Cihazlar** sekmesinde o cihazın kartındaki **İnternete buradan çık**'a basın.
+
+İki cihaz doğrudan (P2P) bağlanamazsa trafik güvenli biçimde sunucudan çıkmaya devam eder.
+Çıkış noktası yalnızca genel internete izin verir: diğer cihazlar onun ev ağına erişemez.
+
 Ev ağınıza erişmek için sunucuyu evdeki bir Linux makinesine kurun ve `server.json` içinde
 `"push_routes": ["192.168.1.0/24"]` ekleyin.
 
@@ -122,6 +145,8 @@ Değişiklikten sonra: `sudo systemctl reload gecit` (kullanıcılar) veya `rest
   birleştirir. Bugün kaydedilen trafik, ileride kuantum bilgisayarla da çözülemez.
 - **Saldırı sınırları:** Sunucu IP başına en çok 16, toplamda 1024 doğrulanmamış bağlantı kabul eder.
   Mesh saniyede en çok 100 el sıkışma işler.
+- **Ağ yalıtımı:** Bir mesh cihazı, diğerine yalnızca o cihazın kendi adresine paket gönderebilir.
+  Başka bir cihazın yerel ağına (ör. ev modemi, yazıcı) erişemez.
 - **Kopma koruması (kill switch):** Bağlantı koparsa rotalar yerinde kalır. Trafik şifresiz
   dışarı sızmaz, yeniden bağlanana kadar bekletilir.
 - Mesh katmanı yalnızca standart ilkel öğeleri (X25519, HKDF-SHA256, AES-GCM) WireGuard/Noise'a benzer
@@ -162,7 +187,10 @@ dependency-free Go binary.
 - **Mesh:** every device gets a stable `10.8.0.x` address. Devices connect **directly** (UDP hole punching,
   Noise-IK-style handshake with X25519 + AES-256-GCM, 2-minute rekeying, replay protection). They fall back
   to relaying through the server automatically.
-- **UI:** bilingual (Turkish/English) local web app with light and dark themes. Admin panel for users, sessions and mesh.
+- **UI:** bilingual (Turkish/English) local web app with light and dark themes, live speed chart, latency/quality indicator and notifications.
+  The admin panel shows QR codes for adding phones.
+- **MagicDNS:** reach devices by name (`laptop.gecit`). **Exit nodes:** route your internet through a Linux device at home.
+- **Desktop:** Windows tray icon, start at login on Windows/macOS/Linux.
 
 ### Quick start
 

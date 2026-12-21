@@ -54,6 +54,7 @@ type meshPeer struct {
 	lastRx        time.Time
 	lastTx        time.Time
 	lastHandshake time.Time
+	rtt           time.Duration // son el sıkışmanın gidiş-dönüş süresi
 	rx, tx        atomic.Uint64
 }
 
@@ -517,6 +518,7 @@ func (m *Mesh) handleResp(pkt []byte, src netip.AddrPort) {
 		p.mu.Unlock()
 		return
 	}
+	p.rtt = time.Since(p.pending.sent)
 	p.pending = nil
 	drop := p.prev
 	p.prev, p.cur = p.cur, kp
@@ -776,6 +778,7 @@ type PeerStatus struct {
 	Direct        bool      `json:"direct"`
 	Endpoint      string    `json:"endpoint,omitempty"`
 	LastHandshake time.Time `json:"last_handshake"`
+	RTT           float64   `json:"rtt_ms,omitempty"`
 	RX            uint64    `json:"rx"`
 	TX            uint64    `json:"tx"`
 }
@@ -799,6 +802,7 @@ func (m *Mesh) Status() (online bool, public string, peers []PeerStatus) {
 			RX: p.rx.Load(), TX: p.tx.Load()}
 		if ps.Direct {
 			ps.Endpoint = p.endpoint.String()
+			ps.RTT = float64(p.rtt) / 1e6
 		}
 		p.mu.Unlock()
 		peers = append(peers, ps)

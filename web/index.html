@@ -33,8 +33,16 @@
       </label>
     </div>
     <div class="facts">
+      <div class="quality" id="quality" hidden><span class="dot"></span><span id="quality-text"></span></div>
+      <div class="speed">
+        <div class="speed-now">
+          <div><span class="arrow down">↓</span><strong id="r-down">0</strong><span class="unit" id="r-down-u">Mbit/s</span></div>
+          <div><span class="arrow up">↑</span><strong id="r-up">0</strong><span class="unit" id="r-up-u">Mbit/s</span></div>
+        </div>
+        <canvas id="chart" height="120" aria-label="Hız grafiği" role="img"></canvas>
+      </div>
       <dl class="stats">
-        <div><dt data-i18n="ip">Tünel IP</dt><dd id="s-ip">—</dd></div>
+        <div><dt data-i18n="ip">Tünel IP</dt><dd id="s-ip">—</dd><dd class="sub" id="s-name"></dd></div>
         <div><dt data-i18n="duration">Süre</dt><dd id="s-dur">—</dd></div>
         <div><dt data-i18n="down">İndirilen</dt><dd id="s-rx">—</dd></div>
         <div><dt data-i18n="up">Gönderilen</dt><dd id="s-tx">—</dd></div>
@@ -47,7 +55,8 @@
     <h2 data-i18n="devices">Cihazlar</h2>
     <p class="lede" data-i18n="devices_lede">Aynı sunucuya bağlı cihazlarınız. Doğrudan bağlantı kurulabilenler birbirine sunucuya uğramadan ulaşır.</p>
     <p class="mesh-self" id="mesh-self"></p>
-    <ul class="peers" id="peers"></ul>
+    <p class="exit-line" id="exit-line" hidden></p>
+    <ul class="devices" id="peers"></ul>
   </section>
 
   <section class="view" data-view="profiles" hidden>
@@ -60,9 +69,18 @@
       </div>
     </form>
     <ul class="profiles" id="profiles"></ul>
+    <h3 data-i18n="app_settings">Uygulama</h3>
     <label class="switch-row">
       <input type="checkbox" id="autoconnect">
       <span data-i18n="autoconnect">Uygulama açılınca son profile bağlan</span>
+    </label>
+    <label class="switch-row">
+      <input type="checkbox" id="autostart">
+      <span data-i18n="autostart">Bilgisayar açılınca Geçit'i başlat</span>
+    </label>
+    <label class="switch-row">
+      <input type="checkbox" id="notify">
+      <span data-i18n="notify">Bağlantı koparsa bildirim göster</span>
     </label>
   </section>
 
@@ -83,6 +101,8 @@
       </form>
     </div>
     <div class="share" id="share" hidden>
+      <img class="qr" id="share-qr" alt="" width="176" height="176">
+      <div class="share-body">
       <p id="share-text"></p>
       <div class="row">
         <input id="share-uri" readonly>
@@ -90,6 +110,7 @@
         <button class="btn ghost" type="button" id="close-share" data-i18n="close">Kapat</button>
       </div>
       <p class="hint" data-i18n="share_hint">Bu adres yalnızca bir kez gösterilir. Kaybolursa "Yeni anahtar" ile yenisini oluşturun.</p>
+      </div>
     </div>
     <div class="table-wrap">
       <table class="users">

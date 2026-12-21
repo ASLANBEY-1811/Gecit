@@ -162,7 +162,7 @@ func connectClient(t *testing.T, env *testEnv, cc ClientConfig) *testClient {
 	}
 	tc := &testClient{cfg: cc, dev: newFakeTun(), out: make(chan []byte, queueLen), info: info, stop: cancel}
 	go tunReader(tc.dev, tc.out, tc.mesh.Load, &tc.tx)
-	go pump(ctx, c, br, tc.dev, tc.out, &tc.rx)
+	go pump(ctx, c, br, tc.dev, tc.out, &tc.rx, nil)
 	t.Cleanup(func() { cancel(); tc.dev.Close() })
 	return tc
 }

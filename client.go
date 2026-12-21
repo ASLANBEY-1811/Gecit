@@ -112,7 +112,7 @@ func dialTunnel(ctx context.Context, addr string, cfg *ClientConfig) (net.Conn, 
 
 // pump, tek bir bağlantı boyunca paketleri taşır; bağlantı veya ctx bitince döner.
 // out, TUN'dan okunan ve sunucuya gidecek paket kuyruğudur.
-func pump(ctx context.Context, c net.Conn, br *bufio.Reader, dev Device, out chan []byte, rx *atomic.Uint64) error {
+func pump(ctx context.Context, c net.Conn, br *bufio.Reader, dev Device, out chan []byte, rx *atomic.Uint64, intercept func([]byte) bool) error {
 	done := make(chan struct{})
 	werr := make(chan error, 1)
 	go func() {
@@ -142,6 +142,9 @@ func pump(ctx context.Context, c net.Conn, br *bufio.Reader, dev Device, out cha
 			continue
 		}
 		rx.Add(uint64(n))
+		if intercept != nil && intercept(buf[:n]) {
+			continue
+		}
 		if _, err := dev.Write(buf[:n]); err != nil {
 			return fmt.Errorf("tun yazma: %w", err)
 		}

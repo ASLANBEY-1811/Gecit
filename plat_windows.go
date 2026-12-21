@@ -354,3 +354,9 @@ func errorBox(title, msg string) {
 func platExitNode(dev TunDev, subnet netip.Prefix) (func(), error) {
 	return nil, errors.New("çıkış noktası şimdilik yalnızca Linux'ta / exit node is Linux-only for now")
 }
+
+func hiddenCmd(name string, args ...string) *exec.Cmd {
+	c := exec.Command(name, args...)
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+	return c
+}

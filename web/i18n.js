@@ -1,6 +1,14 @@
 // Geçit arayüz metinleri / UI strings
 window.I18N = {
   tr: {
+    q_great: "Mükemmel bağlantı", q_good: "İyi bağlantı", q_poor: "Zayıf bağlantı", ms: "ms",
+    exit_via: "İnternet çıkışı: {n} üzerinden (doğrudan)", exit_wait: "İnternet çıkışı: {n} seçili, doğrudan bağlantı bekleniyor; şimdilik sunucu kullanılıyor",
+    exit_server: "İnternet çıkışı: sunucu", use_exit: "İnternete buradan çık", stop_exit: "Çıkışı bırak",
+    exit_needs_full: "Çıkış noktası için profilde 'Tüm trafik VPN'den' açık olmalı.", can_exit: "Çıkış noktası",
+    this_device: "Bu cihaz: ", copied_addr: "Adres kopyalandı", offer_exit_opt: "Bu cihazı çıkış noktası yap (Linux)",
+    app_settings: "Uygulama", autostart: "Bilgisayar açılınca Geçit'i başlat", notify: "Bağlantı koparsa bildirim göster",
+    n_lost: "VPN bağlantısı koptu, yeniden bağlanılıyor…", n_back: "VPN yeniden bağlandı", scan_hint: "Telefon kamerasıyla okutun ya da adresi gönderin.",
+    exit_badge: "Çıkış", rtt: "gecikme",
     connection: "Bağlantı", devices: "Cihazlar", profiles: "Profiller", logs: "Kayıtlar",
     overview: "Genel bakış", mesh: "Mesh",
     connect: "Bağlan", connected: "Bağlı", connecting: "Bağlanıyor", disconnect: "Bağlantıyı kes",
@@ -27,7 +35,7 @@ window.I18N = {
     online: "Çevrimiçi", offline: "Çevrimdışı", disabled: "Devre dışı",
     enable: "Etkinleştir", disable: "Devre dışı bırak", reset: "Yeni anahtar", remove: "Sil",
     copy: "Kopyala", copied: "Kopyalandı", close: "Kapat", cancel: "Vazgeç",
-    share_for: "Bu adresi {n} cihazına gönderin ve Geçit uygulamasında Profiller sekmesine yapıştırın.",
+    share_for: "{n} için bağlantı hazır. Telefon kamerasıyla QR kodu okutun ya da adresi gönderip Geçit'te Profiller sekmesine yapıştırın.",
     share_hint: "Bu adres yalnızca bir kez gösterilir. Kaybolursa \"Yeni anahtar\" ile yenisini oluşturun.",
     del_user_q: "{n} silinsin mi? Bu cihazın bağlantısı hemen kesilir.",
     reset_q: "{n} için yeni anahtar oluşturulsun mu? Eski bağlantı adresi çalışmayı bırakır.",
@@ -40,6 +48,14 @@ window.I18N = {
     lost: "Panel ile bağlantı kesildi. Geçit çalışıyor mu?", err_generic: "İşlem başarısız: "
   },
   en: {
+    q_great: "Excellent connection", q_good: "Good connection", q_poor: "Weak connection", ms: "ms",
+    exit_via: "Internet exit: via {n} (direct)", exit_wait: "Internet exit: {n} selected, waiting for a direct link; using the server for now",
+    exit_server: "Internet exit: server", use_exit: "Use as internet exit", stop_exit: "Stop using as exit",
+    exit_needs_full: "Turn on 'All traffic through VPN' in the profile to use an exit node.", can_exit: "Exit node",
+    this_device: "This device: ", copied_addr: "Address copied", offer_exit_opt: "Offer this device as an exit node (Linux)",
+    app_settings: "App", autostart: "Start Geçit when the computer starts", notify: "Notify me if the connection drops",
+    n_lost: "VPN connection lost, reconnecting…", n_back: "VPN reconnected", scan_hint: "Scan with the phone camera or send the link.",
+    exit_badge: "Exit", rtt: "latency",
     connection: "Connection", devices: "Devices", profiles: "Profiles", logs: "Logs",
     overview: "Overview", mesh: "Mesh",
     connect: "Connect", connected: "Connected", connecting: "Connecting", disconnect: "Disconnect",
@@ -66,7 +82,7 @@ window.I18N = {
     online: "Online", offline: "Offline", disabled: "Disabled",
     enable: "Enable", disable: "Disable", reset: "New key", remove: "Delete",
     copy: "Copy", copied: "Copied", close: "Close", cancel: "Cancel",
-    share_for: "Send this link to {n} and paste it into the Profiles tab of the Geçit app.",
+    share_for: "Link for {n} is ready. Scan the QR code with the phone camera, or send the link and paste it into Profiles in Geçit.",
     share_hint: "This link is shown only once. If it's lost, create a new one with \"New key\".",
     del_user_q: "Delete {n}? This device is disconnected right away.",
     reset_q: "Create a new key for {n}? The old connection link stops working.",

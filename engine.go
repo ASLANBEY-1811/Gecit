@@ -97,6 +97,9 @@ type EngineStatus struct {
 	RX      uint64      `json:"rx"`
 	TX      uint64      `json:"tx"`
 	Full    bool        `json:"full_tunnel"`
+	RTT     float64     `json:"rtt_ms,omitempty"`     // sunucuya gecikme
+	RTTAvg  float64     `json:"rtt_avg_ms,omitempty"` // ortalama
+	DNSName string      `json:"dns_name,omitempty"`   // bu cihazın adı (ör. laptop.gecit)
 	Mesh    *MeshStatus `json:"mesh,omitempty"`
 }
 
@@ -117,11 +120,13 @@ type Engine struct {
 	server  string
 	ip      string
 	full    bool
+	dnsName string
 	since   time.Time
 	cancel  context.CancelFunc
 	done    chan struct{}
 	rx, tx  atomic.Uint64
 	mesh    atomic.Pointer[Mesh]
+	ping    atomic.Pointer[pinger]
 }
 
 func newEngine() *Engine { return &Engine{state: "disconnected"} }
@@ -139,6 +144,12 @@ func (e *Engine) Status() EngineStatus {
 	e.mu.Lock()
 	st := EngineStatus{State: e.state, Error: e.errMsg, Profile: e.profile, Server: e.server, IP: e.ip,
 		Since: e.since, RX: e.rx.Load(), TX: e.tx.Load(), Full: e.full}
+	e.mu.Unlock()
+	if l, a, ok := e.ping.Load().RTTms(); ok {
+		st.RTT, st.RTTAvg = l, a
+	}
+	e.mu.Lock()
+	st.DNSName = e.dnsName
 	e.mu.Unlock()
 	if m := e.mesh.Load(); m != nil {
 		on, pub, peers := m.Status()
@@ -219,6 +230,7 @@ func (e *Engine) run(ctx context.Context, cfg *ClientConfig) error {
 	cl := &cleanup{}
 	defer cl.run()
 	defer e.mesh.Store(nil)
+	defer e.ping.Store(nil)
 
 	backoff := time.Second
 	var server netip.AddrPort
@@ -268,12 +280,35 @@ func (e *Engine) run(ctx context.Context, cfg *ClientConfig) error {
 		}
 		e.mu.Lock()
 		e.ip = info.Addr.Addr().String()
+		e.dnsName = ""
+		if info.Domain != "" && validName.MatchString(cfg.Name) {
+			e.dnsName = strings.ToLower(cfg.Name) + "." + info.Domain
+		}
 		e.mu.Unlock()
+		pg := newPinger(info.Addr.Addr(), info.Gateway)
+		e.ping.Store(pg)
+		pingCtx, pingStop := context.WithCancel(ctx)
+		go func() { // 3 sn'de bir gecikme ölç
+			t := time.NewTicker(3 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case out <- pg.packet():
+				default:
+				}
+				select {
+				case <-pingCtx.Done():
+					return
+				case <-t.C:
+				}
+			}
+		}()
 		e.set("connected", "")
 		log.Printf("bağlandı / connected ✓ %s — IP %s", server, info.Addr.Addr())
 		backoff = time.Second
 		start := time.Now()
-		err = pump(ctx, c, br, dev, out, &e.rx)
+		err = pump(ctx, c, br, dev, out, &e.rx, pg.intercept)
+		pingStop()
 		if ctx.Err() != nil {
 			log.Printf("bağlantı kesildi / disconnected")
 			return nil

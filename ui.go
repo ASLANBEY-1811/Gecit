@@ -263,6 +263,12 @@ func (u *uiServer) api(w http.ResponseWriter, r *http.Request) {
 			if v, ok := boolean("auto_connect"); ok {
 				st.AutoConnect = v
 			}
+			if v, ok := boolean("autostart"); ok {
+				if err = platAutostart(v); err != nil {
+					break
+				}
+				st.Autostart = v
+			}
 			err = saveSettings(u.dir, st)
 			res = st
 		default:
@@ -383,6 +389,7 @@ func runApp(addr string, browser bool) error {
 			u.eng.Connect(st.LastProfile, c, func(nc ClientConfig) error { return ps.Save(st.LastProfile, nc) })
 		}
 	}
+	startTray(u, url) // yalnızca Windows'ta; diğerlerinde boş
 	if browser {
 		openBrowser(url)
 	}
