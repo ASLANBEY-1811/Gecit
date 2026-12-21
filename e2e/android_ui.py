@@ -78,9 +78,10 @@ def field(desc_prefix, tries=6):
 
 def type_into(node, s):
     adb("shell", "input", "tap", *map(str, center(node)))
-    time.sleep(0.5)
-    adb("shell", "input", "text", s.replace(" ", "%s"))
-    time.sleep(0.5)
+    time.sleep(0.7)
+    # Tek tırnak: Android kabuğu '#' gibi karakterleri yorumlamasın
+    adb("shell", "input text '" + s.replace(" ", "%s").replace("'", "") + "'")
+    time.sleep(1.2)
 
 
 def check(ok, msg):
@@ -103,10 +104,12 @@ shot("1-giris-acik-tema")
 tap(["Hesap oluştur"])  # sekme
 check(len(edits()) >= 2, f"giriş alanları görünüyor ({len(edits())})")
 type_into(field("E-posta"), "ibrahim@ornek.com")
+check((field("E-posta").get("text") or "") == "ibrahim@ornek.com", "e-posta doğru yazıldı")
 adb("shell", "input", "keyevent", "4")  # klavyeyi kapat
 type_into(field("Parola"), "cok-gizli-parola-1")
 adb("shell", "input", "keyevent", "4")
 type_into(field("Sunucu"), TARGET)
+check((field("Sunucu").get("text") or "") == TARGET, "sunucu adresi doğru yazıldı")
 adb("shell", "input", "keyevent", "4")
 time.sleep(1)
 shot("2-hesap-olustur-dolu")

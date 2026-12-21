@@ -243,7 +243,7 @@ jobs:
           sudo sh -c './gecit server -config /tmp/gs/server.json > /tmp/gs/srv.log 2>&1 &'
           sleep 2
           echo "TARGET=10.0.2.2:8443#$(sudo ./gecit pin -config /tmp/gs/server.json)" >> $GITHUB_ENV
-          sudo chmod 644 /tmp/gs/srv.log
+          sudo chmod 755 /tmp/gs && sudo chmod 644 /tmp/gs/srv.log
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
