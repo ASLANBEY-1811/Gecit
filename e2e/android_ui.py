@@ -128,8 +128,13 @@ print("== VPN izni")
 ok = find(["Tamam", "OK", "TAMAM"], timeout=30)
 shot("3-vpn-izni")
 check(ok is not None, "Android VPN izin penceresi açıldı (giriş başarılı)")
-if ok is not None:
+for _ in range(6):  # pencere açılırken dokunuş boşa gidebilir: kapanana dek tekrar
+    ok = find(["Tamam", "OK", "TAMAM"], timeout=3)
+    if ok is None:
+        break
+    time.sleep(1)
     adb("shell", "input", "tap", *map(str, center(ok)))
+    time.sleep(2)
 
 print("== Bağlantı")
 conn = find(["Korunuyor"], timeout=40)
