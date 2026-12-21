@@ -29,6 +29,7 @@ def shot(name):
 
 def dump():
     for _ in range(5):
+        adb("shell", "rm", "-f", "/sdcard/u.xml", check=False)  # eski okumayı asla kullanma
         adb("shell", "uiautomator", "dump", "/sdcard/u.xml", check=False)
         x = adb("shell", "cat", "/sdcard/u.xml", check=False)
         if x.strip().startswith("<?xml"):

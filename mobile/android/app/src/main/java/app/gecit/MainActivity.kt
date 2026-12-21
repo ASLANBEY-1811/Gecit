@@ -79,6 +79,7 @@ class MainActivity : Activity() {
 
     private fun showScreen() {
         gate = null
+        lastDevices = null
         setContentView(if (Profile.load(this) == null) buildLogin() else buildMain())
         renderMain()
     }
@@ -436,6 +437,11 @@ class MainActivity : Activity() {
         return if (i == 0) "$n B" else "%.1f %s".format(v, u[i])
     }
 
+    /** Metni yalnızca değişince yazar (gereksiz yeniden çizim ve ekran okuyucu uyarısı olmasın). */
+    private fun TextView.put(v: CharSequence) { if (text.toString() != v.toString()) text = v }
+    private fun View.show(v: Boolean) { val w = if (v) View.VISIBLE else View.GONE; if (visibility != w) visibility = w }
+    private var lastDevices: List<String>? = null
+
     private fun renderMain() {
         val g = gate ?: return
         val p = Profile.load(this) ?: return
@@ -447,41 +453,49 @@ class MainActivity : Activity() {
             GecitVpnService.State.CONNECTING -> R.string.connecting
             else -> R.string.connect
         })
-        status.text = getString(when (st) {
+        status.put(getString(when (st) {
             GecitVpnService.State.CONNECTED -> R.string.st_connected
             GecitVpnService.State.CONNECTING -> R.string.st_connecting
             GecitVpnService.State.ERROR -> R.string.st_error
             else -> R.string.st_disconnected
-        })
+        }))
         status.setTextColor(c(if (on) R.color.tile else R.color.ink))
         val e = if (st == GecitVpnService.State.ERROR || st == GecitVpnService.State.CONNECTING) GecitVpnService.error ?: "" else ""
-        err.text = e; err.visibility = if (e.isEmpty()) View.GONE else View.VISIBLE
-        statsCard.visibility = if (on) View.VISIBLE else View.GONE
+        err.put(e); err.show(e.isNotEmpty())
+        statsCard.show(on)
         if (on) {
-            statDown.text = fmt(GecitVpnService.rx.get()); statUp.text = fmt(GecitVpnService.tx.get())
-            statIp.text = GecitVpnService.tunnelIp ?: "—"
-            statPath.text = getString(if (GecitVpnService.udpActive) R.string.via_udp else R.string.via_tls)
+            statDown.put(fmt(GecitVpnService.rx.get())); statUp.put(fmt(GecitVpnService.tx.get()))
+            statIp.put(GecitVpnService.tunnelIp ?: "—")
+            statPath.put(getString(if (GecitVpnService.udpActive) R.string.via_udp else R.string.via_tls))
         }
         if (full.isChecked != p.fullTunnel) full.isChecked = p.fullTunnel
 
-        // cihazlar
-        devList.removeAllViews()
+        // cihazlar: liste yalnızca değişince yeniden kurulur
         val peers = if (on) GecitVpnService.peers else emptyList()
-        if (on) devList.addView(deviceRow(getString(R.string.this_device) + " · " + p.name, GecitVpnService.tunnelIp ?: "", true, null))
+        val rows = ArrayList<Triple<String, String, Boolean>>()
+        if (on) rows.add(Triple(getString(R.string.this_device) + " · " + p.name, GecitVpnService.tunnelIp ?: "", true))
         for (x in peers) {
             val how = when {
                 x.direct -> getString(R.string.peer_direct)
                 x.relay != null -> getString(R.string.peer_relay, x.relay)
                 else -> getString(R.string.peer_server)
             }
-            devList.addView(deviceRow(x.name, x.ip + "  ·  " + how + (if ((x.direct || x.relay != null) && x.rttMs > 0) "  ·  ${x.rttMs} ms" else ""), x.direct || x.relay != null, null))
+            // gecikme 10 ms adımlarla: her ölçümde liste titremesin
+            val rtt = if ((x.direct || x.relay != null) && x.rttMs > 0) "  ·  ${maxOf(1, (x.rttMs + 5) / 10 * 10)} ms" else ""
+            rows.add(Triple(x.name, x.ip + "  ·  " + how + rtt, x.direct || x.relay != null))
         }
-        devHint.text = when {
+        val key = rows.map { "${it.first}|${it.second}|${it.third}" }
+        if (key != lastDevices) {
+            lastDevices = key
+            devList.removeAllViews()
+            for ((n, sub, live) in rows) devList.addView(deviceRow(n, sub, live, null))
+        }
+        val hint = when {
             !on -> getString(R.string.devices_offline)
             peers.isEmpty() -> getString(R.string.devices_none)
             else -> ""
         }
-        devHint.visibility = if (devHint.text.isEmpty()) View.GONE else View.VISIBLE
+        devHint.put(hint); devHint.show(hint.isNotEmpty())
     }
 
     private fun deviceRow(name: String, sub: String, live: Boolean, @Suppress("UNUSED_PARAMETER") x: Any?): View {

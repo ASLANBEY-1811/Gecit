@@ -14,7 +14,7 @@ class GateView(ctx: Context) : View(ctx) {
     var state = GecitVpnService.State.DISCONNECTED
         set(v) { if (field != v) { field = v; updateAnim(); invalidate() } }
     var label = ""
-        set(v) { field = v; contentDescription = v; invalidate() }
+        set(v) { if (field != v) { field = v; contentDescription = v; invalidate() } }
 
     private val d = resources.displayMetrics.density
     private val tileC = ctx.getColor(R.color.tile)
