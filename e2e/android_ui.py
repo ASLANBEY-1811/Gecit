@@ -56,6 +56,7 @@ def find(texts, timeout=20, cls=None):
 def tap(texts, timeout=20):
     n = find(texts, timeout)
     if n is None:
+        print(adb("logcat", "-d", "-b", "crash", check=False)[-6000:])
         raise RuntimeError(f"bulunamadı: {texts}")
     adb("shell", "input", "tap", *map(str, center(n)))
     time.sleep(1)
@@ -91,6 +92,7 @@ def check(ok, msg):
 
 
 adb("install", "-r", APK)
+adb("logcat", "-c", check=False)
 adb("shell", "cmd", "locale", "set-app-locales", "app.gecit", "--locales", "tr-TR", check=False)
 adb("shell", "pm", "grant", "app.gecit", "android.permission.POST_NOTIFICATIONS", check=False)
 # Sistem VPN izin penceresi otomatik dokunuşları kabul etmeyebilir: izni önceden ver
@@ -133,6 +135,8 @@ print("== Bağlantı")
 conn = find(["Korunuyor"], timeout=40)
 if conn is None:
     print("  ekrandaki hata:", [n.get("text") for n in dump().iter("node") if n.get("text")])
+    print("== çökme kaydı\n" + (adb("logcat", "-d", "-b", "crash", check=False)[-6000:] or "(yok)"))
+    print(adb("logcat", "-d", "*:E", check=False)[-5000:])
 time.sleep(4)
 shot("4-bagli-acik-tema")
 check(conn is not None, "bağlandı: 'Korunuyor'")
@@ -176,5 +180,8 @@ if True:
     check(len(names) == 1, f"aynı cihaz adı kullanıldı (yeni cihaz açılmadı): {names}")
 shot("8-tekrar-giris")
 
+print("== Android çökme kayıtları")
+print(adb("logcat", "-d", "-b", "crash", check=False)[-6000:] or "  (çökme yok)")
+print(adb("logcat", "-d", "-s", "AndroidRuntime:E", "GecitVpn:*", "ActivityManager:W", check=False)[-4000:])
 print(f"\nSONUÇ / RESULT: {len(fails)} başarısız")
 sys.exit(1 if fails else 0)
