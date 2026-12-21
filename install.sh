@@ -10,6 +10,7 @@
 #   --source         sürüm paketi yerine kaynaktan derle / build from source
 #   --binary DOSYA   hazır gecit ikilisini kullan (çevrimdışı) / use a local binary
 #   --accounts       hesaplar + web konsolu (herkes kendi ağını açar) / accounts + web console
+#   --relay AD       bu sunucuyu bölgesel aktarıcı yap (ör. --relay Frankfurt) / make this a regional relay
 #   --uninstall      kaldır (yapılandırma /etc/gecit'te kalır) / remove (keeps /etc/gecit)
 #
 # Tekrar çalıştırmak güvenlidir: yapılandırmaya ve cihazlara dokunmaz, programı günceller.
@@ -24,6 +25,7 @@ SOURCE=0
 BINARY=""
 UNINSTALL=0
 ACCOUNTS=0
+RELAY=""
 ETC=/etc/gecit
 BIN=/usr/local/bin/gecit
 UNIT=/etc/systemd/system/gecit.service
@@ -41,6 +43,7 @@ while [ $# -gt 0 ]; do
     --binary) BINARY="${2:?}"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
     --accounts) ACCOUNTS=1; shift ;;
+    --relay) RELAY="${2:?}"; shift 2 ;;
     -h|--help) sed -n '2,16p' "$0" 2>/dev/null || true; exit 0 ;;
     *) die "bilinmeyen seçenek / unknown option: $1" ;;
   esac
@@ -54,9 +57,12 @@ case "$DEVICE" in ''|*[!A-Za-z0-9_-]*) die "cihaz adı yalnızca harf, rakam, - 
 HAVE_SYSTEMD=0
 [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 && HAVE_SYSTEMD=1
 
+RUNIT=/etc/systemd/system/gecit-relay.service
+case "$RELAY" in *[!A-Za-z0-9_-]*) die "aktarıcı adı yalnızca harf, rakam, - ve _ / relay name: letters, digits, - and _" ;; esac
+
 if [ "$UNINSTALL" -eq 1 ]; then
-  if [ "$HAVE_SYSTEMD" -eq 1 ]; then systemctl disable --now gecit 2>/dev/null || true; fi
-  rm -f "$UNIT" "$BIN"
+  if [ "$HAVE_SYSTEMD" -eq 1 ]; then systemctl disable --now gecit gecit-relay 2>/dev/null || true; fi
+  rm -f "$UNIT" "$RUNIT" "$BIN"
   [ "$HAVE_SYSTEMD" -eq 1 ] && systemctl daemon-reload
   ok "Geçit kaldırıldı / removed. Yapılandırma / configuration: $ETC (silmek için / to delete: rm -rf $ETC)"
   exit 0
@@ -94,14 +100,14 @@ pkg_install() { # paket yöneticisinden kur / install from the package manager
 }
 
 # --- ön koşullar / prerequisites ---
-if [ ! -c /dev/net/tun ]; then
+if [ -z "$RELAY" ] && [ ! -c /dev/net/tun ]; then
   modprobe tun 2>/dev/null || true
   if [ ! -c /dev/net/tun ]; then
     mkdir -p /dev/net && mknod /dev/net/tun c 10 200 2>/dev/null && chmod 0666 /dev/net/tun || true
   fi
 fi
-[ -c /dev/net/tun ] || die "TUN aygıtı yok: VPS panelinden TUN/TAP'ı açın / TUN not available: enable TUN/TAP in your VPS panel"
-if ! command -v iptables >/dev/null 2>&1; then
+[ -n "$RELAY" ] || [ -c /dev/net/tun ] || die "TUN aygıtı yok: VPS panelinden TUN/TAP'ı açın / TUN not available: enable TUN/TAP in your VPS panel"
+if [ -z "$RELAY" ] && ! command -v iptables >/dev/null 2>&1; then
   say "iptables kuruluyor / installing iptables"
   pkg_install iptables || die "iptables kurulamadı / could not install iptables"
 fi
@@ -162,6 +168,72 @@ UPDATE=0
 [ -f "$BIN" ] && UPDATE=1
 install -m 0755 "$TMP/gecit" "$BIN.new" && mv -f "$BIN.new" "$BIN"
 ok "$("$BIN" version) → $BIN"
+
+# --- aktarıcı kurulumu / relay install ---
+if [ -n "$RELAY" ]; then
+  mkdir -p "$ETC" && chmod 700 "$ETC"
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    ufw allow "$PORT/udp" >/dev/null && ok "ufw: $PORT/udp açık / open"
+  fi
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    firewall-cmd -q --permanent --add-port="$PORT/udp" && firewall-cmd -q --reload && ok "firewalld: $PORT/udp açık / open"
+  fi
+  if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+    cat > "$RUNIT" <<UNITEOF
+[Unit]
+Description=Geçit bölgesel aktarıcı / regional relay ($RELAY)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=$BIN relay -listen :$PORT -name $RELAY -key $ETC/relay.key
+Restart=always
+RestartSec=3
+DynamicUser=no
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=full
+ReadWritePaths=$ETC
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+    systemctl daemon-reload
+    systemctl enable gecit-relay >/dev/null 2>&1
+    if [ "$UPDATE" -eq 1 ]; then systemctl restart gecit-relay; else systemctl start gecit-relay; fi
+    i=0
+    while [ ! -s "$ETC/relay.key" ] && [ $i -lt 10 ]; do i=$((i + 1)); sleep 1; done
+    systemctl is-active --quiet gecit-relay || { journalctl -u gecit-relay -n 20 --no-pager >&2 || true; die "aktarıcı başlamadı / relay did not start"; }
+    ok "aktarıcı çalışıyor / relay running (systemctl status gecit-relay)"
+  else
+    say "systemd yok: elle başlatın / no systemd, start it with:  $BIN relay -listen :$PORT -name $RELAY -key $ETC/relay.key"
+    [ -s "$ETC/relay.key" ] || { umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$ETC/relay.key"; echo >> "$ETC/relay.key"; }
+  fi
+  if [ -z "$HOST" ]; then
+    for u in https://api.ipify.org https://ifconfig.me/ip https://icanhazip.com; do
+      HOST=$(fetch "$u" 2>/dev/null | tr -d ' \n\r' || true)
+      case "$HOST" in *[!0-9.]*|'') HOST="" ;; *) break ;; esac
+    done
+    [ -n "$HOST" ] || HOST="BU_SUNUCUNUN_ADRESI"
+  fi
+  cat <<MSG
+
+✓ Geçit aktarıcısı hazır / relay is ready: $RELAY
+
+  • Bulut güvenlik duvarında UDP $PORT açık olmalı / your cloud firewall must allow UDP $PORT.
+  • Ana sunucuda şunu çalıştırın / run this on the main server:
+
+      sudo gecit addrelay -name $RELAY -addr $HOST:$PORT -secret $(cat "$ETC/relay.key" | tr -d ' \n') && sudo systemctl reload gecit
+
+  Aktarıcı yalnızca uçtan uca şifreli paketleri iletir; içeriği göremez.
+  The relay only forwards end-to-end encrypted packets; it cannot read them.
+MSG
+  exit 0
+fi
 
 # --- yapılandırma / configuration ---
 if [ ! -f "$ETC/server.json" ]; then

@@ -44,15 +44,47 @@ type MeshPeer struct {
 }
 
 type meshMsg struct {
-	Type    string     `json:"type"` // hello | peers | ping
-	ID      string     `json:"id,omitempty"`
-	PingKey string     `json:"ping_key,omitempty"`
-	UDPPort int        `json:"udp_port,omitempty"`
-	SrvKey  string     `json:"server_key,omitempty"` // VPN UDP hızlı yolu için sunucu anahtarı
-	Gateway string     `json:"gateway,omitempty"`    // sunucunun tünel IP'si
-	ACL     *ACL       `json:"acl,omitempty"`        // cihazın P2P'de uygulayacağı erişim kuralları
-	Self    *MeshPeer  `json:"self,omitempty"`
-	Peers   []MeshPeer `json:"peers,omitempty"`
+	Type    string      `json:"type"` // hello | peers | ping
+	ID      string      `json:"id,omitempty"`
+	PingKey string      `json:"ping_key,omitempty"`
+	UDPPort int         `json:"udp_port,omitempty"`
+	SrvKey  string      `json:"server_key,omitempty"` // VPN UDP hızlı yolu için sunucu anahtarı
+	Gateway string      `json:"gateway,omitempty"`    // sunucunun tünel IP'si
+	ACL     *ACL        `json:"acl,omitempty"`        // cihazın P2P'de uygulayacağı erişim kuralları
+	Self    *MeshPeer   `json:"self,omitempty"`
+	Peers   []MeshPeer  `json:"peers,omitempty"`
+	Relays  []RelayInfo `json:"relays,omitempty"` // bölgesel aktarıcılar + bu cihaza özel belirteç
+}
+
+// RelayInfo: cihaza bildirilen aktarıcı (belirteç cihazın açık anahtarına bağlıdır).
+type RelayInfo struct {
+	Name  string `json:"name"`
+	Addr  string `json:"addr"`
+	Exp   int64  `json:"exp"`
+	Token string `json:"token"`
+}
+
+// relaysFor: aktarıcı belirteçleri günde bir yenilenir (mesaj değişmedikçe yeniden gönderilmez).
+func (m *meshCoord) relaysFor(pubB64 string) []RelayInfo {
+	cfg := m.srv.store.Get()
+	if len(cfg.Relays) == 0 {
+		return nil
+	}
+	pub, err := base64.StdEncoding.DecodeString(pubB64)
+	if err != nil {
+		return nil
+	}
+	day := int64(24 * 3600)
+	exp := (time.Now().Unix()/day)*day + int64(relayTokenTTL.Seconds())
+	var out []RelayInfo
+	for _, r := range cfg.Relays {
+		sec, err := hex.DecodeString(r.Secret)
+		if err != nil || len(sec) < 32 {
+			continue
+		}
+		out = append(out, RelayInfo{Name: r.Name, Addr: r.Addr, Exp: exp, Token: hex.EncodeToString(relayToken(sec, pub, exp))})
+	}
+	return out
 }
 
 type meshNode struct {
@@ -282,7 +314,7 @@ func (m *meshCoord) handleControl(c net.Conn, req *http.Request, u User) {
 	}
 	self := &MeshPeer{Name: n.name, IP: n.ip.String(), Key: n.pub}
 	if err := send(meshMsg{Type: "hello", ID: hex.EncodeToString(n.id[:]), PingKey: hex.EncodeToString(n.pingKey[:]),
-		UDPPort: m.udpPort(), Self: self, SrvKey: m.vpn.pubB64(), Gateway: m.srv.gw.Addr().String()}); err != nil {
+		UDPPort: m.udpPort(), Self: self, SrvKey: m.vpn.pubB64(), Gateway: m.srv.gw.Addr().String(), Relays: m.relaysFor(n.pub)}); err != nil {
 		return
 	}
 	// İstemci kapatınca fark etmek için okuma döngüsü
@@ -302,9 +334,10 @@ func (m *meshCoord) handleControl(c net.Conn, req *http.Request, u User) {
 	for {
 		peers := m.peersFor(n)
 		acl := m.srv.aclFor(n.ip)
-		b, _ := json.Marshal(meshMsg{Peers: peers, ACL: acl})
+		relays := m.relaysFor(n.pub)
+		b, _ := json.Marshal(meshMsg{Peers: peers, ACL: acl, Relays: relays})
 		if string(b) != last {
-			if err := send(meshMsg{Type: "peers", Peers: peers, ACL: acl}); err != nil {
+			if err := send(meshMsg{Type: "peers", Peers: peers, ACL: acl, Relays: relays}); err != nil {
 				return
 			}
 			last = string(b)

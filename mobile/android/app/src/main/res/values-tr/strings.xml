@@ -24,7 +24,7 @@
     <string name="change">Bağlantıyı değiştir</string>
     <string name="via_udp">UDP hızlı yol</string>
     <string name="via_tls">TLS (HTTPS görünümlü)</string>
-    <string name="devices_line">Cihazlar: %1$d (%2$d doğrudan)</string>
+    <string name="devices_line">Cihazlar: %1$d (%2$d uçtan uca)</string>
     <string name="login_btn">Hesapla giriş yap</string>
     <string name="login_label">Geçit sunucunuzun adresini yazın. Gerçek sertifikası olmayan sunucuda parmak izini ekleyin: adres#parmakizi</string>
     <string name="login_hint">vpn.ornek.com</string>

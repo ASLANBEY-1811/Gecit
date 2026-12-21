@@ -243,7 +243,9 @@
         top.appendChild(el("span", "name", p.name));
         const badges = el("span");
         if (p.can_exit) { badges.appendChild(el("span", "badge on", t("exit_badge"))); badges.appendChild(document.createTextNode(" ")); }
-        badges.appendChild(el("span", "badge " + (p.direct ? "direct" : "relay"), p.direct ? t("direct") : t("relay")));
+        badges.appendChild(p.relay
+          ? el("span", "badge direct", t("via_relay") + " " + p.relay)
+          : el("span", "badge " + (p.direct ? "direct" : "relay"), p.direct ? t("direct") : t("relay")));
         top.appendChild(badges);
         li.appendChild(top);
         const addr = el("div", "addr");
@@ -255,8 +257,8 @@
         addr.appendChild(cp);
         li.appendChild(addr);
         const meta = [];
-        if (p.direct && p.rtt_ms) meta.push((p.rtt_ms < 1 ? "<1" : Math.round(p.rtt_ms)) + " " + t("ms") + " " + t("rtt"));
-        if (p.direct) meta.push("↓ " + bytes(p.rx) + "  ↑ " + bytes(p.tx));
+        if ((p.direct || p.relay) && p.rtt_ms) meta.push((p.rtt_ms < 1 ? "<1" : Math.round(p.rtt_ms)) + " " + t("ms") + " " + t("rtt"));
+        if (p.direct || p.relay) meta.push("↓ " + bytes(p.rx) + "  ↑ " + bytes(p.tx));
         if (meta.length) li.appendChild(el("div", "meta", meta.join("  ·  ")));
         if (p.routes && p.routes.length) li.appendChild(el("div", "meta", t("shared_lan") + p.routes.join(", ")));
         if (p.can_exit) {

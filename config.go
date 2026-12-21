@@ -61,10 +61,18 @@ type ServerConfig struct {
 	CACert       bool       `json:"ca_cert,omitempty"`       // sertifika gerçek bir CA'dan: bağlantılar pin yerine CA ile doğrulanır
 	Users        []User     `json:"users"`
 
+	Relays []RelayConfig `json:"relays,omitempty"` // bölgesel aktarıcılar (gecit relay)
+
 	// Hesaplar (çok kiracılı merkezi hizmet): her hesabın birbirinden yalıtılmış kendi ağı vardır.
 	Accounts *AccountsConfig `json:"accounts,omitempty"`
 	Members  []Account       `json:"members,omitempty"`
 	Networks []Network       `json:"networks,omitempty"`
+}
+
+type RelayConfig struct {
+	Name   string `json:"name"`   // ör. "Frankfurt"
+	Addr   string `json:"addr"`   // host:port (UDP)
+	Secret string `json:"secret"` // aktarıcının relay.key dosyasındaki anahtar (hex)
 }
 
 type AccountsConfig struct {

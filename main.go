@@ -9,7 +9,7 @@ import (
 	"runtime"
 )
 
-const version = "1.3.0"
+const version = "1.4.0"
 
 const usage = `Geçit %s — kişisel VPN ve cihaz ağı / personal VPN and device mesh
 
@@ -27,6 +27,11 @@ Sunucu (Linux) / Server:
   gecit accounts -on [-open] [-max-devices 100] | -off   hesaplar ve web konsolu / accounts + web console
   gecit setcert  -cert fullchain.pem -key privkey.pem  gerçek sertifika (Let's Encrypt) / real certificate
   gecit pin      [-config /etc/gecit/server.json]      sertifika parmak izi / certificate fingerprint
+  gecit addrelay -name Frankfurt -addr fra.ornek.com:443 -secret HEX [-delete]
+                                                       bölgesel aktarıcı ekler / adds a regional relay
+
+Aktarıcı (herhangi bir Linux VPS) / Relay:
+  gecit relay    [-listen :443] [-name Frankfurt] [-key /etc/gecit/relay.key]
 
   gecit version
 `
@@ -82,6 +87,20 @@ func main() {
 			log.Fatal("-on ya da -off verin / pass -on or -off")
 		}
 		err = cmdAccounts(*cfg, *on, *off, *open, *maxDev)
+	case "relay":
+		listen := fs.String("listen", ":443", "UDP dinleme adresi / UDP listen address")
+		key := fs.String("key", "/etc/gecit/relay.key", "aktarıcı anahtarı (yoksa oluşturulur) / relay key")
+		name := fs.String("name", "aktarici", "bölge adı (ör. Frankfurt) / region name")
+		fs.Parse(os.Args[2:])
+		err = runRelay(*listen, *key, *name)
+	case "addrelay":
+		cfg := fs.String("config", "/etc/gecit/server.json", "sunucu yapılandırması / server config")
+		name := fs.String("name", "", "bölge adı / region name")
+		addr := fs.String("addr", "", "aktarıcı adresi host:port / relay address")
+		secret := fs.String("secret", "", "aktarıcı anahtarı (hex) / relay key")
+		del := fs.Bool("delete", false, "aktarıcıyı kaldır / remove the relay")
+		fs.Parse(os.Args[2:])
+		err = cmdAddRelay(*cfg, *name, *addr, *secret, *del)
 	case "pin":
 		cfg := fs.String("config", "/etc/gecit/server.json", "sunucu yapılandırması / server config")
 		fs.Parse(os.Args[2:])

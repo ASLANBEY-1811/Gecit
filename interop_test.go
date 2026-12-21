@@ -82,10 +82,19 @@ func TestInteropMesh(t *testing.T) {
 	srv := netip.MustParseAddrPort(env.addr).Addr()
 	devB := newFakeTun()
 	keyB := newKey()
+	viaRelay := os.Getenv("GECIT_INTEROP_RELAY") != ""
+	if viaRelay { // iki taraf arasında doğrudan yol yok: bölgesel aktarıcı
+		_, raddr, rsec := startRelay(t)
+		env.store.update(func(c *ServerConfig) error {
+			c.Relays = []RelayConfig{{Name: "Frankfurt", Addr: raddr, Secret: rsec}}
+			return nil
+		})
+	}
 	mb, err := newMesh(keyB, devB, netip.MustParseAddr("10.8.0.3"), srv, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	mb.noDirect.Store(viaRelay)
 	defer mb.Close()
 	cfgB := cb
 	go mb.runControl(func(ctx context.Context) (net.Conn, error) { return dialTLS(ctx, env.addr, &cfgB) }, cb.Token, cb.SNI)
@@ -103,7 +112,11 @@ func TestInteropMesh(t *testing.T) {
 		}
 	}
 	_, _, peers := mb.Status()
-	if len(peers) != 1 || peers[0].Name != "android" || !peers[0].Direct || peers[0].RX == 0 {
+	if viaRelay {
+		if len(peers) != 1 || peers[0].Name != "android" || peers[0].Relay != "Frankfurt" || peers[0].RX == 0 {
+			t.Fatalf("Go tarafı: android aktarıcı üzerinden bağlı değil: %+v", peers)
+		}
+	} else if len(peers) != 1 || peers[0].Name != "android" || !peers[0].Direct || peers[0].RX == 0 {
 		t.Fatalf("Go tarafı: android doğrudan bağlı değil: %+v", peers)
 	}
 	t.Logf("✓ Kotlin -> Go doğrudan P2P (rol: %s)", os.Getenv("GECIT_INTEROP_ROLE"))

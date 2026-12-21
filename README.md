@@ -117,6 +117,24 @@ Tarayıcı uyarısı olmasın diye gerçek bir sertifika önerilir:
 Yenilenen sertifika yeniden başlatmadan kullanılır. Parolalar PBKDF2-SHA256 (600.000 tur) ile saklanır,
 giriş denemeleri IP başına sınırlanır.
 
+## Bölgesel aktarıcılar (dünyanın iki ucundaki cihazlar)
+
+İki cihaz arasında doğrudan bağlantı kurulamazsa (ör. iki taraf da mobil şebekede, simetrik NAT arkasında),
+trafik varsayılan olarak ana sunucudan dolanır. Farklı bölgelere ucuz VPS'ler üzerinde **aktarıcı** kurarak
+her cihazın en yakın noktadan geçmesini sağlayabilirsiniz:
+
+```sh
+# Aktarıcı sunucusunda (ör. Frankfurt'taki bir VPS):
+curl -fsSL https://raw.githubusercontent.com/ASLANBEY-1811/Gecit/main/install.sh | sudo sh -s -- --relay Frankfurt
+# Ekranda çıkan komutu ana sunucuda çalıştırın:
+sudo gecit addrelay -name Frankfurt -addr 203.0.113.5:443 -secret … && sudo systemctl reload gecit
+```
+
+Cihazlar tüm aktarıcılara kayıt olup gecikmeyi ölçer ve en yakınını kullanır. Aktarıcı yalnızca **uçtan uca
+şifreli** paketleri iletir; anahtarlar cihazlardadır, aktarıcı içeriği göremez. Yalnızca ana sunucunun
+imzaladığı belirteçle kayıt olan cihazlar kullanabilir, cihaz başına hız sınırı vardır. Doğrudan yol bulunursa
+cihazlar birkaç saniye içinde kendiliğinden ona geçer.
+
 ## Mesh nasıl çalışır?
 
 ```
@@ -287,6 +305,14 @@ approve the code in the browser, and the app connects by itself (`gecit login vp
 line). For a self-signed server use the `address#fingerprint` form printed by the installer (`sudo gecit pin`).
 A real certificate is recommended: get one with certbot, then `sudo gecit setcert -cert … -key …`; renewals are
 picked up without a restart.
+
+### Regional relays
+
+When two devices can't connect directly (e.g. both behind symmetric NAT on mobile networks), install relays in
+other regions: `curl … | sudo sh -s -- --relay Frankfurt` on any VPS, then run the printed
+`gecit addrelay …` command on the main server. Devices register with every relay, measure latency and use the
+nearest one. Relays only forward end-to-end encrypted packets, accept only devices holding a token signed by
+the main server, and devices switch back to a direct path as soon as one works.
 
 ### Security and limitations
 

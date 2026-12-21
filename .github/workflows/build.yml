@@ -43,6 +43,13 @@ jobs:
           sudo sh install.sh --uninstall
           ! systemctl is-active gecit
           sudo rm -rf /etc/gecit
+          # Bölgesel aktarıcı kurulumu / relay install
+          sudo sh install.sh --binary ./gecit --relay Test --host 127.0.0.1 --port 9444 | tee /tmp/relay.log
+          systemctl is-active gecit-relay
+          grep -q "gecit addrelay -name Test -addr 127.0.0.1:9444 -secret [0-9a-f]\{64\}" /tmp/relay.log
+          sudo sh install.sh --uninstall
+          ! systemctl is-active gecit-relay
+          sudo rm -rf /etc/gecit
       - name: Docker kurulum testi / Docker install test
         run: |
           docker build -q -t gecit-server .
@@ -246,6 +253,10 @@ jobs:
           run login TestInteropLogin login /tmp/interop/login/target /tmp/interop/login/done /tmp/interop/login/code
           for ROLE in initiator responder; do
             run p2p-$ROLE TestInteropMesh mesh /tmp/interop/p2p-$ROLE/uri /tmp/interop/p2p-$ROLE/done $ROLE /tmp/interop/p2p-$ROLE/beta.pub
+          done
+          export GECIT_INTEROP_RELAY=1
+          for ROLE in initiator responder; do
+            run relay-$ROLE TestInteropMesh mesh /tmp/interop/relay-$ROLE/uri /tmp/interop/relay-$ROLE/done $ROLE /tmp/interop/relay-$ROLE/beta.pub relay
           done
 
   release:

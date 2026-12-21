@@ -3,11 +3,13 @@ package app.gecit.proto
 // Geçit mesh motoru (Android/JVM) — Go'daki mesh_client.go ile aynı protokol ve mantık:
 //  * sunucu: UDP hızlı yol (özel eş, her zaman başlatan)
 //  * eşler: doğrudan P2P (NAT delme), statik anahtarı küçük olan başlatır
-//  * olmazsa çağıran TLS tüneline düşer (sunucu aktarır)
+//  * doğrudan olmazsa en yakın bölgesel aktarıcı (uçtan uca şifreli), bulununca doğrudan yola geçilir
+//  * o da yoksa çağıran TLS tüneline düşer (sunucu aktarır)
 
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
@@ -38,6 +40,31 @@ class Mesh(
         const val SERVER_KEEPALIVE_MS = 5_000L
         const val INIT_RETRY_MS = 3_000L
         const val PUNCH_MS = 2_000L
+        const val MSG_RELAY_REG: Byte = 8
+        const val MSG_RELAY_ACK: Byte = 9
+        const val MSG_RELAY_SEND: Byte = 10
+        const val MSG_RELAY_RECV: Byte = 11
+        const val RELAY_DEAD_MS = 45_000L
+        const val RELAY_REG_MS = 15_000L
+        const val UPGRADE_MS = 10_000L
+        const val DIRECT_PREFER_MS = 5_000L
+        private val RELAY_PREFIX = byteArrayOf(0xfd.toByte(), 0x67, 0x65, 0x63, 0x69, 0x74, 0x72, 0x65)
+
+        /** Aktarıcı yolu için eşe özel sanal adres (gerçek ağda kullanılmaz). */
+        fun relayEP(pub: ByteArray): InetSocketAddress =
+            InetSocketAddress(InetAddress.getByAddress(RELAY_PREFIX + pub.copyOfRange(0, 8)), 1)
+
+        fun isRelayEP(a: InetSocketAddress?): Boolean {
+            val x = a?.address as? Inet6Address ?: return false
+            return x.address.copyOfRange(0, 8).contentEquals(RELAY_PREFIX)
+        }
+    }
+
+    class Relay(val name: String, val addr: InetSocketAddress, val exp: Long, val token: ByteArray) {
+        @Volatile var lastReg = 0L
+        @Volatile var lastAck = 0L
+        @Volatile var rttMs = 0.0
+        fun alive(now: Long) = lastAck != 0L && now - lastAck < RELAY_DEAD_MS
     }
 
     class Peer(val name: String, val ip: Int, val pub: ByteArray, val initiator: Boolean, val isServer: Boolean) {
@@ -54,6 +81,8 @@ class Mesh(
         @Volatile var lastRx = 0L
         @Volatile var lastTx = 0L
         @Volatile var rttMs = 0L
+        @Volatile var lastDirectRx = 0L
+        @Volatile var lastUpgrade = 0L
         fun direct(now: Long): Boolean {
             val c = cur ?: return false
             val dead = if (isServer) SERVER_DEAD_MS else PEER_DEAD_MS
@@ -75,6 +104,9 @@ class Mesh(
     @Volatile var publicEndpoint: String? = null
         private set
     val filter = PacketFilter()
+    @Volatile private var relays: List<Relay> = emptyList()
+    @Volatile var home: Relay? = null
+        private set
     @Volatile private var running = true
     private val sendLock = Any()
     private var initWindow = 0L
@@ -90,6 +122,7 @@ class Mesh(
                 val now = System.currentTimeMillis()
                 try {
                     if (now - lastPing > 15_000) { ping(); lastPing = now }
+                    tickRelays(now, false)
                     for (p in peers.values) tick(p, now)
                 } catch (_: Exception) {}
                 try { Thread.sleep(500) } catch (_: InterruptedException) { break }
@@ -118,7 +151,95 @@ class Mesh(
     }
 
     private fun raw(b: ByteArray, to: InetSocketAddress) {
+        if (isRelayEP(to)) return
         try { synchronized(sendLock) { socket.send(DatagramPacket(b, b.size, to)) } } catch (_: Exception) {}
+    }
+
+    /** Gerçek adrese ya da (sanal adresse) en yakın aktarıcı üzerinden gönderir. */
+    private fun rawP(b: ByteArray, to: InetSocketAddress, pub: ByteArray): Boolean {
+        if (!isRelayEP(to)) { raw(b, to); return true }
+        val h = home ?: return false
+        if (b.size + 33 > 4096) return false
+        val out = ByteArray(33 + b.size)
+        out[0] = MSG_RELAY_SEND
+        pub.copyInto(out, 1)
+        b.copyInto(out, 33)
+        raw(out, h.addr)
+        return true
+    }
+
+    // ---- aktarıcılar ----
+
+    private fun setRelays(list: List<Any?>) {
+        Thread {
+            val old = relays.associateBy { it.name }
+            val out = ArrayList<Relay>()
+            for (e in list) {
+                val o = e.obj()
+                val name = o["name"].str() ?: continue
+                val tok = o["token"].str()?.let { hex(it) } ?: continue
+                val exp = (o["exp"] as? Double)?.toLong() ?: continue
+                val addr = o["addr"].str() ?: continue
+                val host = addr.substringBeforeLast(':')
+                val port = addr.substringAfterLast(':').toIntOrNull() ?: continue
+                val ia = runCatching { InetAddress.getAllByName(host).firstOrNull { it is Inet4Address } }.getOrNull() ?: continue
+                if (tok.size != 16) continue
+                val r = Relay(name, InetSocketAddress(ia, port), exp, tok)
+                old[name]?.takeIf { it.addr == r.addr }?.let { r.lastReg = it.lastReg; r.lastAck = it.lastAck; r.rttMs = it.rttMs }
+                out.add(r)
+            }
+            relays = out
+            tickRelays(System.currentTimeMillis(), true)
+        }.apply { isDaemon = true; start() }
+    }
+
+    private fun tickRelays(now: Long, force: Boolean) {
+        val l = relays
+        if (l.isEmpty()) { home = null; return }
+        var best: Relay? = null
+        for (r in l) {
+            val every = if (r.alive(now)) RELAY_REG_MS else 3_000L
+            if (force || now - r.lastReg >= every) {
+                r.lastReg = now
+                val b = ByteBuffer.allocate(1 + 32 + 8 + 16 + 8)
+                b.put(MSG_RELAY_REG).put(static.pub).putLong(r.exp).put(r.token).putLong(System.nanoTime())
+                raw(b.array(), r.addr)
+            }
+            if (r.alive(now) && (best == null || r.rttMs < best.rttMs)) best = r
+        }
+        home = best
+    }
+
+    private fun relayByAddr(a: InetSocketAddress): Relay? = relays.firstOrNull { it.addr == a }
+
+    private fun handleRelayAck(b: ByteArray, n: Int, src: InetSocketAddress) {
+        val r = relayByAddr(src) ?: return
+        if (n != 9) return
+        val rtt = (System.nanoTime() - ByteBuffer.wrap(b, 1, 8).long) / 1e6
+        if (rtt < 0 || rtt > 10_000) return
+        r.lastAck = System.currentTimeMillis()
+        r.rttMs = if (r.rttMs == 0.0) rtt else (r.rttMs * 3 + rtt) / 4
+    }
+
+    private fun handleRelayed(b: ByteArray, n: Int, src: InetSocketAddress) {
+        if (n < 34 || relayByAddr(src) == null) return
+        val p = byKey[b64(b.copyOfRange(1, 33))] ?: return
+        if (p.isServer) return
+        val inner = b.copyOfRange(33, n)
+        val v = relayEP(p.pub)
+        when (inner[0]) {
+            MeshCrypto.MSG_DATA -> handleData(inner, inner.size, v)
+            MeshCrypto.MSG_INIT -> handleInit(inner, v)
+            MeshCrypto.MSG_RESP -> handleResp(inner, v)
+        }
+    }
+
+    /** Dolaşım kuralı + doğrudan yol önceliği (p.lock altında). */
+    private fun setEndpoint(p: Peer, src: InetSocketAddress, now: Long) {
+        if (!isRelayEP(src)) { p.endpoint = src; p.lastDirectRx = now; return }
+        val e = p.endpoint
+        if (e != null && !isRelayEP(e) && now - p.lastDirectRx < DIRECT_PREFER_MS) return
+        p.endpoint = src
     }
 
     // ---- kontrol kanalından gelenler ----
@@ -133,6 +254,7 @@ class Mesh(
         srvUdp = udp
         ping()
         val key = h["server_key"].str()?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() } ?: return
+        (h["relays"] as? List<*>)?.let { setRelays(it) }
         val gw = Ip.parse(h["gateway"].str()) ?: return
         if (key.size != 32) return
         val old = serverPeer
@@ -148,6 +270,7 @@ class Mesh(
     fun onPeers(msg: Map<String, Any?>) {
         val aclJson = msg["acl"]
         filter.acl = if (aclJson is Map<*, *>) runCatching { Acl(aclJson.obj()) }.getOrNull() else null
+        (msg["relays"] as? List<*>)?.let { setRelays(it) }
         if (!peerMode) return
         val seen = HashSet<Int>()
         for (e in msg["peers"].list()) {
@@ -203,14 +326,14 @@ class Mesh(
         val c = p.cur ?: return false
         val to = p.endpoint ?: return false
         p.lastTx = now
-        return try { raw(c.encrypt(pkt, 0, len), to); true } catch (_: Exception) { false }
+        return try { rawP(c.encrypt(pkt, 0, len), to, p.pub) } catch (_: Exception) { false }
     }
 
     private fun keepalive(p: Peer) {
         val c = p.cur ?: return
         val to = p.endpoint ?: return
         p.lastTx = System.currentTimeMillis()
-        try { raw(c.encrypt(ByteArray(0), 0, 0), to) } catch (_: Exception) {}
+        try { rawP(c.encrypt(ByteArray(0), 0, 0), to, p.pub) } catch (_: Exception) {}
     }
 
     private fun ping() {
@@ -240,21 +363,26 @@ class Mesh(
         val targets = LinkedHashSet<InetSocketAddress>()
         p.endpoint?.let { targets.add(it) }
         targets.addAll(p.candidates)
+        if (!p.isServer && home != null) targets.add(relayEP(p.pub)) // doğrudan olmazsa aktarıcı
         if (targets.isEmpty() || nodeId == null) return
         val c = p.cur
         val needKey = c == null || p.endpoint == null || now - c.createdMs > MeshCrypto.REKEY_AFTER_MS
-        if (p.initiator && needKey && now - p.lastInit > INIT_RETRY_MS) {
+        // Aktarıcıdayken doğrudan yolu düzenli aralıklarla yeniden dene.
+        val upgrade = isRelayEP(p.endpoint) && p.direct(now) && !needKey && now - p.lastUpgrade > UPGRADE_MS && p.candidates.isNotEmpty()
+        if (p.initiator && (needKey && now - p.lastInit > INIT_RETRY_MS || upgrade)) {
             val (msg, pend) = MeshCrypto.createInit(static, p.pub, now)
             p.pending?.let { pendIdx.remove(it.idx) }
             p.pending = pend
             p.lastInit = now
             pendIdx[pend.idx] = p
-            for (t in targets) raw(msg, t)
+            if (upgrade) p.lastUpgrade = now
+            for (t in targets) if (!upgrade || !isRelayEP(t)) rawP(msg, t, p.pub)
         }
-        if (!p.initiator && (c == null || p.endpoint == null) && now - p.lastPunch > PUNCH_MS) {
+        if (!p.initiator && (c == null || p.endpoint == null || upgrade) && now - p.lastPunch > PUNCH_MS) {
             p.lastPunch = now
+            if (upgrade) p.lastUpgrade = now
             val pk = byteArrayOf(MSG_PUNCH) + static.pub
-            for (t in targets) raw(pk, t)
+            for (t in targets) raw(pk, t) // aktarıcıya delme paketi gönderilmez
         }
         val ka = if (p.isServer) SERVER_KEEPALIVE_MS else PEER_KEEPALIVE_MS
         if (p.direct(now) && now - p.lastTx > ka) keepalive(p)
@@ -283,6 +411,8 @@ class Mesh(
                     MeshCrypto.MSG_INIT -> handleInit(buf.copyOf(n), src)
                     MeshCrypto.MSG_RESP -> handleResp(buf.copyOf(n), src)
                     MSG_PUNCH -> handlePunch(buf, n, src)
+                    MSG_RELAY_RECV -> handleRelayed(buf, n, src)
+                    MSG_RELAY_ACK -> handleRelayAck(buf, n, src)
                     MSG_PONG -> if (n == 7 && dp.address == server) {
                         publicEndpoint = "${Ip.fmt(Ip.at(buf, 1))}:${((buf[5].toInt() and 255) shl 8) or (buf[6].toInt() and 255)}"
                     }
@@ -306,7 +436,7 @@ class Mesh(
             p.next?.let { idx.remove(it.localIdx) }
             p.next = s
             idx[s.localIdx] = Ref(p, s)
-            raw(resp, src)
+            rawP(resp, src, p.pub)
         }
     }
 
@@ -323,8 +453,8 @@ class Mesh(
             p.prev?.let { idx.remove(it.localIdx) }
             p.prev = p.cur
             p.cur = s
-            p.endpoint = src
             val now = System.currentTimeMillis()
+            setEndpoint(p, src, now)
             p.lastRx = now
             p.rttMs = now - pend.sentMs
             idx[s.localIdx] = Ref(p, s)
@@ -338,6 +468,7 @@ class Mesh(
         if (p.isServer) return
         if (src !in p.candidates && p.candidates.size < 24) p.candidates = listOf(src) + p.candidates
         if (p.initiator && !p.direct(System.currentTimeMillis())) p.lastInit = 0
+        if (p.initiator && isRelayEP(p.endpoint)) p.lastUpgrade = 0 // karşı taraf doğrudan yolu deniyor
     }
 
     private fun handleData(b: ByteArray, n: Int, src: InetSocketAddress) {
@@ -352,7 +483,7 @@ class Mesh(
                 p.prev?.let { idx.remove(it.localIdx) }
                 p.prev = p.cur; p.cur = p.next; p.next = null
             }
-            p.endpoint = src
+            setEndpoint(p, src, now)
             p.lastRx = now
         }
         if (plain.isEmpty()) return
@@ -368,11 +499,15 @@ class Mesh(
 
     // ---- durum ----
 
-    class PeerInfo(val name: String, val ip: String, val direct: Boolean, val rttMs: Long)
+    class PeerInfo(val name: String, val ip: String, val direct: Boolean, val rttMs: Long, val relay: String?)
 
     fun peerInfo(): List<PeerInfo> {
         val now = System.currentTimeMillis()
-        return peers.values.filter { !it.isServer }.map { PeerInfo(it.name, Ip.fmt(it.ip), it.direct(now), it.rttMs) }.sortedBy { it.name }
+        return peers.values.filter { !it.isServer }.map {
+            val up = it.direct(now)
+            val relayed = up && isRelayEP(it.endpoint)
+            PeerInfo(it.name, Ip.fmt(it.ip), up && !relayed, it.rttMs, if (relayed) home?.name ?: "?" else null)
+        }.sortedBy { it.name }
     }
 
     fun udpActive(): Boolean = serverPeer?.direct(System.currentTimeMillis()) == true

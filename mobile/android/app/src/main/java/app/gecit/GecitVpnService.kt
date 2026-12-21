@@ -183,7 +183,7 @@ class GecitVpnService : VpnService() {
                 udpActive = m?.udpActive() == true
                 val ps = m?.peerInfo().orEmpty()
                 peersTotal = ps.size
-                peersDirect = ps.count { it.direct }
+                peersDirect = ps.count { it.direct || it.relay != null } // doğrudan ya da aktarıcı (uçtan uca şifreli)
                 try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
             }
             udpActive = false

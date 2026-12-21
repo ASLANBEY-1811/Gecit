@@ -76,8 +76,15 @@ fun main(args: Array<String>) {
     println("✓ sunucuya kuantum sonrası UDP hızlı yol")
     val pkt: ByteArray
     if (mode == "mesh") {
-        if (!waitFor(30_000) { mesh.peerInfo().any { it.name == "beta" && it.direct } }) fail("beta ile doğrudan P2P kurulamadı (${args[3]})")
-        println("✓ beta ile doğrudan P2P (telefon ${args[3]})")
+        val relay = args.size > 5 && args[5] == "relay"
+        if (relay) {
+            if (!waitFor(30_000) { mesh.peerInfo().any { it.name == "beta" && it.relay == "Frankfurt" } })
+                fail("beta ile aktarıcı üzerinden bağlantı kurulamadı (${args[3]}); aktarıcı: ${mesh.home?.name}")
+            println("✓ beta ile aktarıcı üzerinden uçtan uca şifreli bağlantı (telefon ${args[3]}, ${"%.1f".format(mesh.home!!.rttMs)} ms)")
+        } else {
+            if (!waitFor(30_000) { mesh.peerInfo().any { it.name == "beta" && it.direct } }) fail("beta ile doğrudan P2P kurulamadı (${args[3]})")
+            println("✓ beta ile doğrudan P2P (telefon ${args[3]})")
+        }
         pkt = ipv4Udp(conn.info.address, "10.8.0.3", "kotlin-p2p")
     } else {
         pkt = ipv4Udp(conn.info.address, "8.8.8.8", "kotlin-udp")

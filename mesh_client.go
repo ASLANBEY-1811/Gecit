@@ -57,6 +57,8 @@ type meshPeer struct {
 	lastTx        time.Time
 	lastHandshake time.Time
 	rtt           time.Duration // son el sıkışmanın gidiş-dönüş süresi
+	lastDirectRx  time.Time     // doğrudan (aktarıcısız) son geçerli paket
+	lastUpgrade   time.Time     // aktarıcıdayken son doğrudan yol denemesi
 	rx, tx        atomic.Uint64
 }
 
@@ -115,7 +117,11 @@ type Mesh struct {
 	online   bool
 
 	batch *udpBatch
-	clock atomic.Int64 // kaba saat (unix ns), sıcak yolda time.Now yerine
+
+	relays   atomic.Pointer[[]*relayState] // bölgesel aktarıcılar
+	noDirect atomic.Bool                   // test: doğrudan yol yok (simetrik NAT benzetimi)
+	home     atomic.Pointer[relayState]    // en yakın (en düşük gecikmeli) aktarıcı
+	clock    atomic.Int64                  // kaba saat (unix ns), sıcak yolda time.Now yerine
 
 	initWindow time.Time // yalnızca recvLoop'ta kullanılır
 	initCount  int
@@ -320,6 +326,9 @@ func (m *Mesh) controlOnce(dial func(ctx context.Context) (net.Conn, error), tok
 				}
 			}
 			m.pingServer()
+			if msg.Relays != nil {
+				m.setRelays(msg.Relays)
+			}
 			log.Printf("mesh çevrimiçi / online (%s)", msg.Self.IP)
 		case "peers":
 			if msg.ACL != nil {
@@ -329,6 +338,9 @@ func (m *Mesh) controlOnce(dial func(ctx context.Context) (net.Conn, error), tok
 			}
 			m.flt.acl.Store(msg.ACL)
 			m.setPeers(msg.Peers)
+			if msg.Relays != nil {
+				m.setRelays(msg.Relays)
+			}
 		}
 	}
 }
@@ -504,10 +516,14 @@ func (m *Mesh) removePeerLocked(p *meshPeer) {
 
 // ---- UDP ----
 
-func (m *Mesh) send(b []byte, to netip.AddrPort) {
-	if to.IsValid() {
-		m.conn.WriteToUDPAddrPort(b, to)
+func (m *Mesh) send(b []byte, to netip.AddrPort) { m.sendP(b, to, nil) }
+
+// sendP: sanal (aktarıcı) adreslere eşin anahtarıyla aktarıcı üzerinden gönderir.
+func (m *Mesh) sendP(b []byte, to netip.AddrPort, pub []byte) {
+	if !to.IsValid() || (isRelayEP(to) && pub == nil) {
+		return
 	}
+	m.writeTo(b, to, pub)
 }
 
 func (m *Mesh) pingServer() {
@@ -554,6 +570,9 @@ func (m *Mesh) handlePacket(pkt []byte, src netip.AddrPort, now time.Time) {
 	if m.viaTunnel(src.Addr()) {
 		return // tünelin içinden gelen P2P paketi: döngü olur, yok say
 	}
+	if m.noDirect.Load() && src != m.srvUDP && m.relayByAddr(src) == nil {
+		return
+	}
 	switch pkt[0] {
 	case msgData:
 		m.handleData(pkt, src, now)
@@ -563,6 +582,10 @@ func (m *Mesh) handlePacket(pkt []byte, src netip.AddrPort, now time.Time) {
 		m.handleResp(pkt, src)
 	case msgPunch:
 		m.handlePunch(pkt, src)
+	case msgRelayRecv:
+		m.handleRelayed(pkt, src, now)
+	case msgRelayAck:
+		m.handleRelayAck(pkt, src)
 	case msgSrvPong:
 		if len(pkt) == 7 && src.Addr() == m.server {
 			ep := netip.AddrPortFrom(netip.AddrFrom4([4]byte(pkt[1:5])), binary.BigEndian.Uint16(pkt[5:7]))
@@ -623,7 +646,7 @@ func (m *Mesh) handleInit(pkt []byte, src netip.AddrPort) {
 	p.mu.Unlock()
 	m.unregisterKP(old)
 	m.registerKP(p, kp)
-	m.send(resp, src)
+	m.sendP(resp, src, p.pub)
 }
 
 func (m *Mesh) handleResp(pkt []byte, src netip.AddrPort) {
@@ -651,8 +674,8 @@ func (m *Mesh) handleResp(pkt []byte, src netip.AddrPort) {
 	p.pending = nil
 	drop := p.prev
 	p.prev, p.cur = p.cur, kp
-	p.endpoint = src
 	now := time.Now()
+	p.setEndpointLocked(src, now)
 	p.lastRx, p.lastHandshake = now, now
 	p.mu.Unlock()
 	m.mu.Lock()
@@ -660,7 +683,7 @@ func (m *Mesh) handleResp(pkt []byte, src netip.AddrPort) {
 	m.mu.Unlock()
 	m.unregisterKP(drop)
 	m.registerKP(p, kp)
-	log.Printf("mesh: %s ile doğrudan bağlantı / direct link (%s)", p.name, src)
+	logLink(p.name, src)
 	m.sendKeepalive(p) // yanıtlayıcının anahtarı onaylaması için
 }
 
@@ -687,6 +710,9 @@ func (m *Mesh) handlePunch(pkt []byte, src netip.AddrPort) {
 	if p.initiator && !p.directLocked(time.Now()) && time.Since(p.lastInit) > 500*time.Millisecond {
 		p.lastInit = time.Time{}
 	}
+	if p.initiator && isRelayEP(p.endpoint) && time.Since(p.lastUpgrade) > time.Second {
+		p.lastUpgrade = time.Time{} // karşı taraf doğrudan yolu deniyor: hemen el sıkış
+	}
 	p.mu.Unlock()
 }
 
@@ -711,9 +737,9 @@ func (m *Mesh) handleData(pkt []byte, src netip.AddrPort, now time.Time) {
 		drop = p.prev
 		p.prev, p.cur, p.next = p.cur, p.next, nil
 		p.lastHandshake = now
-		log.Printf("mesh: %s ile doğrudan bağlantı / direct link (%s)", p.name, src)
+		logLink(p.name, src)
 	}
-	p.endpoint = src // dolaşım (roaming): son geçerli kaynağı izle
+	p.setEndpointLocked(src, now) // dolaşım (roaming) + doğrudan yol önceliği
 	p.lastRx = now
 	p.mu.Unlock()
 	m.unregisterKP(drop)
@@ -749,7 +775,7 @@ func (m *Mesh) sendKeepalive(p *meshPeer) {
 		return
 	}
 	if b, err := kp.encrypt(nil); err == nil {
-		m.send(b, to)
+		m.sendP(b, to, p.pub)
 	}
 }
 
@@ -805,7 +831,7 @@ func (m *Mesh) sendTo(p *meshPeer, pkt []byte, now time.Time) bool {
 	bp := udpPool.Get().(*[]byte)
 	out, err := kp.encryptTo((*bp)[:0], pkt)
 	if err == nil {
-		_, err = m.conn.WriteToUDPAddrPort(out, to)
+		err = m.writeTo(out, to, p.pub)
 	}
 	*bp = out[:0]
 	udpPool.Put(bp)
@@ -903,6 +929,7 @@ func (m *Mesh) timerLoop() {
 			m.pingServer()
 			lastPing = now
 		}
+		m.tickRelays(now, false)
 		m.mu.RLock()
 		peers := make([]*meshPeer, 0, len(m.peers))
 		for _, p := range m.peers {
@@ -932,23 +959,36 @@ func (m *Mesh) tickPeer(p *meshPeer, now time.Time, online bool) {
 	if p.endpoint.IsValid() {
 		targets = append([]netip.AddrPort{p.endpoint}, targets...)
 	}
+	if !p.isServer && m.home.Load() != nil {
+		targets = append(targets, relayEP(p.pub)) // doğrudan olmazsa aktarıcı
+	}
 	targets = dedupAP(targets)
 	needKey := p.cur == nil || !p.endpoint.IsValid() || now.Sub(p.cur.created) > rekeyAfter
+	// Aktarıcıdayken doğrudan yolu düzenli aralıklarla yeniden dene (bulunca ona geçilir).
+	onRelay := isRelayEP(p.endpoint) && p.directLocked(now)
+	upgrade := onRelay && !needKey && now.Sub(p.lastUpgrade) > relayUpgradeEvery && len(p.candidates) > 0
 	var initMsg []byte
 	var punch bool
 	var oldPend uint32
 	if online && len(targets) > 0 {
-		if p.initiator && needKey && now.Sub(p.lastInit) > meshInitRetry {
+		if p.initiator && (needKey && now.Sub(p.lastInit) > meshInitRetry || upgrade) {
 			msg, pend, err := createInit(m.static, p.pub, now)
 			if err == nil {
 				if p.pending != nil {
 					oldPend = p.pending.idx
 				}
 				p.pending, p.lastInit, initMsg = pend, now, msg
+				if upgrade {
+					p.lastUpgrade = now
+					targets = directOnly(targets) // yalnızca doğrudan adaylar: aktarıcı yolu bozulmasın
+				}
 			}
 		}
-		if !p.initiator && (p.cur == nil || !p.endpoint.IsValid()) && now.Sub(p.lastPunch) > meshPunchEvery {
+		if !p.initiator && (p.cur == nil || !p.endpoint.IsValid() || upgrade) && now.Sub(p.lastPunch) > meshPunchEvery {
 			p.lastPunch, punch = now, true
+			if upgrade {
+				p.lastUpgrade = now
+			}
 		}
 	}
 	ka := meshKeepalive
@@ -970,17 +1010,35 @@ func (m *Mesh) tickPeer(p *meshPeer, now time.Time, online bool) {
 		m.pendIdx[pend.idx] = p
 		m.mu.Unlock()
 		for _, t := range targets {
-			m.send(initMsg, t)
+			m.sendP(initMsg, t, p.pub)
 		}
 	}
 	if punch {
 		pk := append([]byte{msgPunch}, m.pub...)
-		for _, t := range targets {
+		for _, t := range directOnly(targets) {
 			m.send(pk, t)
 		}
 	}
 	if keep {
 		m.sendKeepalive(p)
+	}
+}
+
+func directOnly(in []netip.AddrPort) []netip.AddrPort {
+	out := make([]netip.AddrPort, 0, len(in))
+	for _, a := range in {
+		if !isRelayEP(a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func logLink(name string, src netip.AddrPort) {
+	if isRelayEP(src) {
+		log.Printf("mesh: %s ile aktarıcı üzerinden bağlantı / link via relay", name)
+	} else {
+		log.Printf("mesh: %s ile doğrudan bağlantı / direct link (%s)", name, src)
 	}
 }
 
@@ -1004,6 +1062,7 @@ type PeerStatus struct {
 	Name          string    `json:"name"`
 	IP            string    `json:"ip"`
 	Direct        bool      `json:"direct"`
+	Relay         string    `json:"relay,omitempty"` // doğrudan değilse kullanılan aktarıcı
 	Endpoint      string    `json:"endpoint,omitempty"`
 	LastHandshake time.Time `json:"last_handshake"`
 	RTT           float64   `json:"rtt_ms,omitempty"`
@@ -1034,7 +1093,15 @@ func (m *Mesh) Status() (online bool, public string, peers []PeerStatus) {
 		}
 		ps := PeerStatus{Routes: rs, CanExit: p.canExit, Name: p.name, IP: p.ip.String(), Direct: p.directLocked(now), LastHandshake: p.lastHandshake,
 			RX: p.rx.Load(), TX: p.tx.Load()}
-		if ps.Direct {
+		if ps.Direct && isRelayEP(p.endpoint) {
+			ps.Direct = false
+			if h := m.home.Load(); h != nil {
+				ps.Relay = h.name
+			} else {
+				ps.Relay = "?"
+			}
+			ps.RTT = float64(p.rtt) / 1e6
+		} else if ps.Direct {
 			ps.Endpoint = p.endpoint.String()
 			ps.RTT = float64(p.rtt) / 1e6
 		}
