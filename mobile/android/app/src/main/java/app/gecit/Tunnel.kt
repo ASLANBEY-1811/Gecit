@@ -80,7 +80,10 @@ class TunnelConnection(private val socket: SSLSocket, val info: TunnelInfo, priv
         /** TLS 1.3 bağlantısı + sertifika parmak izi doğrulaması (tünel ve kontrol kanalı için). */
         fun openTls(p: Profile, protect: (Socket) -> Boolean): SSLSocket {
             val raw = Socket()
-            if (!protect(raw)) throw IOException("protect failed")
+            // protect() yalnızca dosya tanımlayıcısı olan sokette çalışır: Java soketi bunu ilk
+            // bind/connect'te oluşturur. Önce bağla (geçici port), sonra VPN dışına al.
+            raw.bind(null)
+            if (!protect(raw)) { raw.close(); throw IOException("protect failed") }
             raw.tcpNoDelay = true
             raw.keepAlive = true
             raw.connect(InetSocketAddress(p.host, p.port), 10_000)

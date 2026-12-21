@@ -133,6 +133,8 @@ if ok is not None:
 
 print("== Bağlantı")
 conn = find(["Korunuyor"], timeout=40)
+if conn is None:
+    print("  ekrandaki hata:", [n.get("text") for n in dump().iter("node") if n.get("text")])
 time.sleep(4)
 shot("4-bagli-acik-tema")
 check(conn is not None, "bağlandı: 'Korunuyor'")
@@ -155,7 +157,7 @@ tap(["Hesap"])
 shot("6-hesap-menusu")
 check(find(["ibrahim@ornek.com olarak giriş yapıldı"], timeout=3) is not None, "menüde giriş yapılan e-posta")
 tap(["Çıkış yap"])
-tap(["Çıkış yap"])  # onay
+tap(["Çıkış yap", "ÇIKIŞ YAP"])  # onay penceresindeki düğme büyük harfle
 check(find(["Giriş yap"], timeout=10) is not None, "çıkış sonrası giriş ekranı")
 shot("7-cikis-sonrasi-koyu")
 
