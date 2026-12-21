@@ -21,9 +21,7 @@ def adb(*a, check=True):
 def shot(name):
     raw = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, check=True).stdout
     p = f"{OUT}/{name}.png"
-    open(p + ".full", "wb").write(raw)
-    subprocess.run(["convert", p + ".full", "-resize", "40%", p], check=True)
-    os.remove(p + ".full")
+    open(p, "wb").write(raw)
     print(f"=====PNG {name}=====")
     print(base64.b64encode(open(p, "rb").read()).decode())
     print("=====END=====")
