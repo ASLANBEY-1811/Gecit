@@ -31,6 +31,7 @@ type User struct {
 	IP          string `json:"ip"`
 	Disabled    bool   `json:"disabled,omitempty"`
 	Network     string `json:"network,omitempty"` // hesap ağı kimliği; boşsa sunucunun kendi ağı
+	InstallID   string `json:"install_id,omitempty"` // uygulama kurulumu (aynı cihaz tekrar giriş yapınca yeni cihaz açılmaz)
 }
 
 // shortName: cihazın ağ içindeki adı (hesap ağlarında "telefon@ağ" -> "telefon").

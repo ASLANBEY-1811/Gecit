@@ -32,6 +32,7 @@ class GecitVpnService : VpnService() {
         @Volatile var udpActive = false
         @Volatile var peersDirect = 0
         @Volatile var peersTotal = 0
+        @Volatile var peers: List<Mesh.PeerInfo> = emptyList()
         val rx = AtomicLong()
         val tx = AtomicLong()
     }
@@ -63,7 +64,7 @@ class GecitVpnService : VpnService() {
     private fun stop() {
         running = false
         control?.stop(); control = null
-        mesh?.close(); mesh = null; udpActive = false; peersDirect = 0; peersTotal = 0
+        mesh?.close(); mesh = null; udpActive = false; peersDirect = 0; peersTotal = 0; peers = emptyList()
         current.getAndSet(null)?.close()
         worker?.interrupt()
         try { tun?.close() } catch (_: Exception) {}
@@ -182,6 +183,7 @@ class GecitVpnService : VpnService() {
                 val m = mesh
                 udpActive = m?.udpActive() == true
                 val ps = m?.peerInfo().orEmpty()
+                peers = ps
                 peersTotal = ps.size
                 peersDirect = ps.count { it.direct || it.relay != null } // doğrudan ya da aktarıcı (uçtan uca şifreli)
                 try { Thread.sleep(1000) } catch (_: InterruptedException) { break }

@@ -47,6 +47,11 @@ data class Profile(
         fun load(ctx: Context): Profile? =
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("profile", null)?.let { parse(it) }
 
+        /** Çıkış: profil ve hesap bilgisi silinir (kurulum kimliği kalır: tekrar girişte aynı cihaz). */
+        fun clear(ctx: Context) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("profile").apply() // e-posta, tekrar girişte hazır gelsin
+        }
+
         fun save(ctx: Context, p: Profile) {
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("profile", p.toUri()).apply()
         }

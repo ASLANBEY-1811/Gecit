@@ -17,8 +17,9 @@ class GateView(ctx: Context) : View(ctx) {
         set(v) { field = v; contentDescription = v; invalidate() }
 
     private val d = resources.displayMetrics.density
-    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 22 * d; strokeCap = Paint.Cap.ROUND; color = 0x332A4A6B }
-    private val fill = Paint(track).apply { color = 0xFF138A80.toInt() }
+    private val tileC = ctx.getColor(R.color.tile)
+    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 22 * d; strokeCap = Paint.Cap.ROUND; color = ctx.getColor(R.color.line) }
+    private val fill = Paint(track).apply { color = tileC }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 20 * d; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
     private val path = Path(); private val seg = Path()
     private var phase = 0f
@@ -43,17 +44,16 @@ class GateView(ctx: Context) : View(ctx) {
         val pm = PathMeasure(path, false); val len = pm.length
         seg.reset()
         when (state) {
-            GecitVpnService.State.CONNECTED -> { fill.color = 0xFF138A80.toInt(); c.drawPath(path, fill) }
+            GecitVpnService.State.CONNECTED -> { fill.color = tileC; c.drawPath(path, fill) }
             GecitVpnService.State.ERROR -> { fill.color = 0x66B8322A; c.drawPath(path, fill) }
             GecitVpnService.State.CONNECTING -> {
-                fill.color = 0xFF138A80.toInt()
+                fill.color = tileC
                 val start = phase * len; pm.getSegment(start, minOf(start + len * 0.2f, len), seg, true)
                 c.drawPath(seg, fill)
             }
             else -> {}
         }
-        val night = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
-        text.color = if (night) 0xFFE5EDF1.toInt() else 0xFF14213D.toInt()
+        text.color = context.getColor(R.color.ink)
         c.drawText(label, width / 2f, height * 0.52f, text)
     }
 }

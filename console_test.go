@@ -198,3 +198,34 @@ func TestClientDeviceLogin(t *testing.T) {
 		t.Fatalf("profil: %v %+v", err, cc)
 	}
 }
+
+func TestAppLogin(t *testing.T) {
+	env := startServer(t)
+	enableAccounts(t, env, true)
+	app := newWebClient(t, env)
+	code, r := app.post("/api/v1/app/login", map[string]any{"email": "ib@ornek.com", "password": "uzun-parola-1", "signup": true, "device": "Galaxy S24", "install_id": "kurulum-1"}, true)
+	if code != 200 || r["device"] != "galaxy-s24" {
+		t.Fatalf("hesap açarak giriş: %d %v", code, r)
+	}
+	cc1, err := parseClientURI(r["uri"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Aynı telefon tekrar giriş yapar: yeni cihaz açılmaz, eski belirteç geçersizleşir
+	code, r = app.post("/api/v1/app/login", map[string]any{"email": "IB@ornek.com", "password": "uzun-parola-1", "device": "Galaxy S24", "install_id": "kurulum-1"}, true)
+	cc2, _ := parseClientURI(r["uri"].(string))
+	if code != 200 || len(env.store.NetworkDevices(env.store.Get().Members[0].Network)) != 1 || cc2.Token == cc1.Token {
+		t.Fatalf("tekrar giriş yeni cihaz açtı ya da belirteci yenilemedi: %d", code)
+	}
+	// Başka bir cihaz aynı hesapla: aynı ağa ikinci cihaz
+	code, r = app.post("/api/v1/app/login", map[string]any{"email": "ib@ornek.com", "password": "uzun-parola-1", "device": "Masaüstü", "install_id": "kurulum-2"}, true)
+	if code != 200 || len(env.store.NetworkDevices(env.store.Get().Members[0].Network)) != 2 {
+		t.Fatalf("ikinci cihaz: %d %v", code, r)
+	}
+	cc3, _ := parseClientURI(r["uri"].(string))
+	cc3.Server = env.addr
+	connectClient(t, env, *cc3)
+	if code, _ := app.post("/api/v1/app/login", map[string]any{"email": "ib@ornek.com", "password": "yanlis-parola"}, true); code != 401 {
+		t.Fatalf("yanlış parola: %d", code)
+	}
+}

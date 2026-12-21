@@ -80,6 +80,7 @@ func newConsole(s *Server) *console {
 	mux.HandleFunc("POST /api/v1/devices/add", c.auth(c.addDevice))
 	mux.HandleFunc("POST /api/v1/devices/delete", c.auth(c.deleteDevice))
 	mux.HandleFunc("POST /api/v1/devices/disable", c.auth(c.disableDevice))
+	mux.HandleFunc("POST /api/v1/app/login", c.appLogin)
 	mux.HandleFunc("POST /api/v1/device/code", c.deviceCode)
 	mux.HandleFunc("POST /api/v1/device/token", c.deviceToken)
 	mux.HandleFunc("POST /api/v1/device/info", c.auth(c.deviceInfo))
@@ -646,4 +647,51 @@ func (c *console) deviceApprove(w http.ResponseWriter, r *http.Request, a Accoun
 	}
 	c.srv.logf("cihaz eklendi / device added: %s (%s)", cc.Name, a.Email)
 	writeJSON(w, http.StatusOK, map[string]string{"name": cc.Name})
+}
+
+// appLogin: uygulamanın kendi giriş ekranı. E-posta + parola (ya da yeni hesap) ile doğrudan
+// bu cihazı hesabın ağına ekler ve bağlantı adresini döner. Tarayıcı gerekmez.
+func (c *console) appLogin(w http.ResponseWriter, r *http.Request) {
+	if !c.limit.allow(remoteIP(r), 3) {
+		cErr(w, http.StatusTooManyRequests, errors.New("çok fazla deneme, biraz bekleyin / too many attempts, wait a little"))
+		return
+	}
+	var q struct {
+		Email     string `json:"email"`
+		Password  string `json:"password"`
+		Signup    bool   `json:"signup"`
+		Device    string `json:"device"`
+		InstallID string `json:"install_id"`
+	}
+	if err := readJSON(r, &q); err != nil {
+		cErr(w, http.StatusBadRequest, err)
+		return
+	}
+	var a Account
+	var err error
+	c.hash(func() {
+		if q.Signup {
+			a, err = c.srv.store.CreateAccount(q.Email, q.Password)
+		} else {
+			a, err = c.srv.store.Authenticate(q.Email, q.Password)
+		}
+	})
+	if err != nil {
+		code := http.StatusBadRequest
+		if err == errBadLogin {
+			code = http.StatusUnauthorized
+		}
+		cErr(w, code, err)
+		return
+	}
+	cc, err := c.srv.store.AddDeviceInstall(a.Network, q.Device, q.InstallID)
+	if err != nil {
+		cErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if q.Signup {
+		c.srv.logf("hesap açıldı / account created: %s", a.Email)
+	}
+	c.srv.logf("uygulamadan giriş / app sign-in: %s (%s)", cc.Name, a.Email)
+	writeJSON(w, http.StatusOK, map[string]string{"uri": clientURI(cc), "email": a.Email, "device": cc.Name})
 }

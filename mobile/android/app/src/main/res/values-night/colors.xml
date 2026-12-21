@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#0C182D</color>
+    <color name="surface">#122440</color>
+    <color name="ink">#E5EDF1</color>
+    <color name="muted">#9AA9BC</color>
+    <color name="line">#233A5E</color>
+    <color name="cobalt">#8FB2EA</color>
+    <color name="on_cobalt">#0C182D</color>
+    <color name="tile">#3CCFC0</color>
+    <color name="tile_soft">#12384A</color>
+    <color name="red">#F07A6F</color>
+</resources>

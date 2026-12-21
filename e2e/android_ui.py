@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Android uygulamasını emülatörde gerçek kullanıcı gibi dener (CI).
+
+Gerçek bir Geçit sunucusuna (ana makinede, emülatörden 10.0.2.2) e-posta + parolayla hesap açar,
+VPN iznini onaylar, bağlantıyı bekler; her adımda ekran görüntüsü alır. Görüntüler günlüğe
+base64 olarak yazılır (=====PNG ad=====) ve dist/ekran klasörüne kaydedilir.
+Kullanım: android_ui.py <apk> <sunucu hedefi (adres#parmakizi)> <sunucu günlüğü>
+"""
+import base64, os, re, subprocess, sys, time, xml.etree.ElementTree as ET
+
+APK, TARGET, SRVLOG = sys.argv[1], sys.argv[2], sys.argv[3]
+OUT = "dist/ekran"
+os.makedirs(OUT, exist_ok=True)
+fails = []
+
+
+def adb(*a, check=True):
+    return subprocess.run(["adb", *a], capture_output=True, text=True, check=check).stdout
+
+
+def shot(name):
+    raw = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, check=True).stdout
+    p = f"{OUT}/{name}.png"
+    open(p + ".full", "wb").write(raw)
+    subprocess.run(["convert", p + ".full", "-resize", "40%", p], check=True)
+    os.remove(p + ".full")
+    print(f"=====PNG {name}=====")
+    print(base64.b64encode(open(p, "rb").read()).decode())
+    print("=====END=====")
+
+
+def dump():
+    for _ in range(5):
+        adb("shell", "uiautomator", "dump", "/sdcard/u.xml", check=False)
+        x = adb("shell", "cat", "/sdcard/u.xml", check=False)
+        if x.strip().startswith("<?xml"):
+            return ET.fromstring(x)
+        time.sleep(1)
+    raise RuntimeError("uiautomator dump başarısız")
+
+
+def center(n):
+    a = list(map(int, re.findall(r"\d+", n.get("bounds"))))
+    return (a[0] + a[2]) // 2, (a[1] + a[3]) // 2
+
+
+def find(texts, timeout=20, cls=None):
+    end = time.time() + timeout
+    while time.time() < end:
+        for n in dump().iter("node"):
+            t = n.get("text") or ""
+            if any(t == s for s in texts) and (cls is None or n.get("class") == cls):
+                return n
+        time.sleep(1)
+    return None
+
+
+def tap(texts, timeout=20):
+    n = find(texts, timeout)
+    if n is None:
+        raise RuntimeError(f"bulunamadı: {texts}")
+    adb("shell", "input", "tap", *map(str, center(n)))
+    time.sleep(1)
+
+
+def edits():
+    return [n for n in dump().iter("node") if n.get("class") == "android.widget.EditText"]
+
+
+def type_into(node, s):
+    adb("shell", "input", "tap", *map(str, center(node)))
+    time.sleep(0.5)
+    adb("shell", "input", "text", s.replace(" ", "%s"))
+    time.sleep(0.5)
+
+
+def check(ok, msg):
+    print(("  ✓ " if ok else "  ✗ ") + msg)
+    if not ok:
+        fails.append(msg)
+
+
+adb("install", "-r", APK)
+adb("shell", "cmd", "locale", "set-app-locales", "app.gecit", "--locales", "tr-TR", check=False)
+adb("shell", "pm", "grant", "app.gecit", "android.permission.POST_NOTIFICATIONS", check=False)
+adb("shell", "am", "start", "-W", "-n", "app.gecit/.MainActivity")
+time.sleep(3)
+
+print("== Giriş ekranı")
+check(find(["Hesap oluştur"]) is not None, "Türkçe giriş ekranı açıldı")
+check(find(["Bağlantıyı değiştir", "Change link"], timeout=2) is None, "eski 'Bağlantıyı değiştir' düğmesi yok")
+shot("1-giris-acik-tema")
+
+tap(["Hesap oluştur"])  # sekme
+e = edits()
+check(len(e) == 3, f"e-posta, parola ve sunucu alanları var ({len(e)})")
+type_into(e[0], "ibrahim@ornek.com")
+type_into(e[1], "cok-gizli-parola-1")
+type_into(edits()[2], TARGET)
+adb("shell", "input", "keyevent", "111")  # klavyeyi kapat (ESC)
+time.sleep(1)
+shot("2-hesap-olustur-dolu")
+
+# Gönder: ekrandaki birincil "Hesap oluştur" düğmesi (sekmeden sonra gelen ikinci eşleşme)
+nodes = [n for n in dump().iter("node") if (n.get("text") or "") == "Hesap oluştur"]
+check(len(nodes) == 2, "sekme ve gönder düğmesi")
+adb("shell", "input", "tap", *map(str, center(nodes[-1])))
+
+print("== VPN izni")
+ok = find(["Tamam", "OK", "TAMAM"], timeout=30)
+shot("3-vpn-izni")
+check(ok is not None, "Android VPN izin penceresi açıldı (giriş başarılı)")
+if ok is not None:
+    adb("shell", "input", "tap", *map(str, center(ok)))
+
+print("== Bağlantı")
+conn = find(["Korunuyor"], timeout=40)
+time.sleep(4)
+shot("4-bagli-acik-tema")
+check(conn is not None, "bağlandı: 'Korunuyor'")
+check(find(["Cihazlarım"], timeout=3) is not None, "'Cihazlarım' bölümü görünüyor")
+txt = " ".join((n.get("text") or "") for n in dump().iter("node"))
+check("Hızlı yol (UDP)" in txt or "TLS" in txt, "bağlantı yolu gösteriliyor")
+srv = open(SRVLOG).read()
+check("uygulamadan giriş" in srv, "sunucu: uygulamadan giriş kaydı")
+check("ibrahim@ornek.com" in srv, "sunucu: hesap açıldı")
+
+print("== Koyu tema")
+adb("shell", "cmd", "uimode", "night", "yes")
+time.sleep(3)
+adb("shell", "am", "start", "-W", "-n", "app.gecit/.MainActivity")
+time.sleep(3)
+shot("5-bagli-koyu-tema")
+
+print("== Hesap menüsü ve çıkış")
+tap(["Hesap"])
+shot("6-hesap-menusu")
+check(find(["ibrahim@ornek.com olarak giriş yapıldı"], timeout=3) is not None, "menüde giriş yapılan e-posta")
+tap(["Çıkış yap"])
+tap(["Çıkış yap"])  # onay
+check(find(["Giriş yap"], timeout=10) is not None, "çıkış sonrası giriş ekranı")
+shot("7-cikis-sonrasi-koyu")
+
+print("== Aynı hesapla tekrar giriş (yeni cihaz açılmamalı)")
+e = edits()
+if len(e) >= 2:
+    type_into(e[1], "cok-gizli-parola-1")
+    adb("shell", "input", "keyevent", "111")
+    nodes = [n for n in dump().iter("node") if (n.get("text") or "") == "Giriş yap"]
+    adb("shell", "input", "tap", *map(str, center(nodes[-1])))
+    check(find(["Korunuyor"], timeout=40) is not None, "tekrar giriş yapıp bağlandı")
+    time.sleep(2)
+    srv = open(SRVLOG).read()
+    names = set(re.findall(r"uygulamadan giriş / app sign-in: (\S+)", srv))
+    check(len(names) == 1, f"aynı cihaz adı kullanıldı (yeni cihaz açılmadı): {names}")
+shot("8-tekrar-giris")
+
+print(f"\nSONUÇ / RESULT: {len(fails)} başarısız")
+sys.exit(1 if fails else 0)

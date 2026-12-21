@@ -1,7 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- İznik kobalt + çini turkuazı; masaüstü arayüzü ve web konsoluyla aynı -->
+    <color name="bg">#F1F4F3</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="ink">#14213D</color>
+    <color name="muted">#5A6779</color>
+    <color name="line">#D5DCDD</color>
     <color name="cobalt">#1B3A6B</color>
+    <color name="on_cobalt">#FFFFFF</color>
     <color name="tile">#138A80</color>
+    <color name="tile_soft">#DDF2EF</color>
     <color name="tile_bright">#3CCFC0</color>
     <color name="red">#B8322A</color>
+    <color name="logo_bg">#1B3A6B</color>
 </resources>

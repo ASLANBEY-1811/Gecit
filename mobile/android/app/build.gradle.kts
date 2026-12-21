@@ -10,9 +10,12 @@ android {
         applicationId = "app.gecit"
         minSdk = 29 // TLS 1.3 için Android 10+
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "1.4.1"
+        // Merkezi hizmetin adresi (CI'da GECIT_DEFAULT_SERVER ile). Boşsa uygulama sunucu adresini sorar.
+        buildConfigField("String", "DEFAULT_SERVER", "\"" + (System.getenv("GECIT_DEFAULT_SERVER") ?: "") + "\"")
     }
+    buildFeatures { buildConfig = true }
     // İmza: GECIT_KEYSTORE ortam değişkeni varsa (CI gizli anahtarı) onunla,
     // yoksa hata ayıklama anahtarıyla imzalanır (telefona yine kurulabilir).
     val ks = System.getenv("GECIT_KEYSTORE")

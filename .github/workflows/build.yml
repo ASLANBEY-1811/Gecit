@@ -220,6 +220,44 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: android, path: dist/* }
 
+  android-ui:
+    name: Android emülatörde gerçek kullanım (ekran görüntülü)
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "${{ env.GO_VERSION }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: android, path: apk }
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Geçit sunucusu (hesaplar açık)
+        run: |
+          go build -o gecit .
+          sudo ./gecit init -dir /tmp/gs -sni 10.0.2.2 -listen :8443 -public 10.0.2.2:8443 -subnet 100.64.0.0/16 >/dev/null
+          sudo ./gecit accounts -config /tmp/gs/server.json -on -open >/dev/null
+          sudo sh -c './gecit server -config /tmp/gs/server.json > /tmp/gs/srv.log 2>&1 &'
+          sleep 2
+          echo "TARGET=10.0.2.2:8443#$(sudo ./gecit pin -config /tmp/gs/server.json)" >> $GITHUB_ENV
+          sudo chmod 644 /tmp/gs/srv.log
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          script: python3 e2e/android_ui.py "$(ls apk/*.apk | head -1)" "$TARGET" /tmp/gs/srv.log
+      - if: always()
+        run: sudo tail -20 /tmp/gs/srv.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: android-ekran, path: dist/ekran }
+
   android-interop:
     name: Android protokol uyumu (Kotlin <-> Go)
     runs-on: ubuntu-latest

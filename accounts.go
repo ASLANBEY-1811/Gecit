@@ -210,6 +210,15 @@ func (s *ConfigStore) DeleteAccount(id string) error {
 
 // AddDevice: hesabın ağına cihaz ekler; ad ağ içinde benzersiz yapılır (telefon, telefon-2…).
 func (s *ConfigStore) AddDevice(network, name string) (ClientConfig, error) {
+	return s.AddDeviceInstall(network, name, "")
+}
+
+// AddDeviceInstall: installID verilirse ve bu ağda o kurulumun cihazı varsa yeni cihaz açmaz;
+// belirtecini yeniler ve aynı adla/IP ile döner (uygulamadan tekrar giriş).
+func (s *ConfigStore) AddDeviceInstall(network, name, installID string) (ClientConfig, error) {
+	if len(installID) > 64 {
+		installID = installID[:64]
+	}
 	if network == "" {
 		return ClientConfig{}, errors.New("ağ yok / no network")
 	}
@@ -223,6 +232,16 @@ func (s *ConfigStore) AddDevice(network, name string) (ClientConfig, error) {
 		max := defaultMaxDevs
 		if c.Accounts != nil && c.Accounts.MaxDevices > 0 {
 			max = c.Accounts.MaxDevices
+		}
+		if installID != "" {
+			for i := range c.Users {
+				if c.Users[i].Network == network && c.Users[i].InstallID == installID {
+					c.Users[i].TokenSHA256 = tokenHash(tok)
+					c.Users[i].Disabled = false
+					u = c.Users[i]
+					return nil
+				}
+			}
 		}
 		taken := map[string]bool{}
 		count := 0
@@ -243,7 +262,7 @@ func (s *ConfigStore) AddDevice(network, name string) (ClientConfig, error) {
 		if err != nil {
 			return err
 		}
-		u = User{Name: short + "@" + network, TokenSHA256: tokenHash(tok), IP: ip.String(), Network: network}
+		u = User{Name: short + "@" + network, TokenSHA256: tokenHash(tok), IP: ip.String(), Network: network, InstallID: installID}
 		c.Users = append(c.Users, u)
 		return nil
 	})

@@ -75,6 +75,20 @@ class Login(target: String) {
 
     private fun q(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
+    class AppLogin(val uri: String, val email: String)
+
+    /** Uygulamanın kendi giriş ekranı: e-posta + parola (ya da yeni hesap) ile doğrudan cihaz ekler. */
+    fun appLogin(email: String, password: String, signup: Boolean, deviceName: String, installId: String): AppLogin {
+        val body = "{\"email\":${q(email)},\"password\":${q(password)},\"signup\":$signup," +
+            "\"device\":${q(deviceName)},\"install_id\":${q(installId)}}"
+        val (code, m) = post("/api/v1/app/login", body)
+        if (code != 200) throw LoginException(m["error"].str() ?: "HTTP $code")
+        val uri = m["uri"].str() ?: throw LoginException("response")
+        val p = Profile.parse(uri) ?: throw LoginException("response")
+        if (pin.isNotEmpty() && p.pin != pin) throw PinException("certificate pin mismatch")
+        return AppLogin(uri, m["email"].str() ?: email)
+    }
+
     fun start(deviceName: String): Code {
         val (code, m) = post("/api/v1/device/code", "{\"name\":${q(deviceName)}}")
         if (code != 200) throw LoginException(m["error"].str() ?: "HTTP $code")
