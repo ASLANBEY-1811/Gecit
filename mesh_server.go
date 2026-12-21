@@ -17,6 +17,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -46,11 +47,14 @@ type meshMsg struct {
 	ID      string     `json:"id,omitempty"`
 	PingKey string     `json:"ping_key,omitempty"`
 	UDPPort int        `json:"udp_port,omitempty"`
+	SrvKey  string     `json:"server_key,omitempty"` // VPN UDP hızlı yolu için sunucu anahtarı
+	Gateway string     `json:"gateway,omitempty"`    // sunucunun tünel IP'si
 	Self    *MeshPeer  `json:"self,omitempty"`
 	Peers   []MeshPeer `json:"peers,omitempty"`
 }
 
 type meshNode struct {
+	peer    bool // diğer cihazlarla doğrudan bağlantıya katılıyor (mesh açık)
 	exit    bool
 	name    string
 	ip      netip.Addr
@@ -82,11 +86,14 @@ type meshCoord struct {
 	mu    sync.Mutex
 	nodes map[string]*meshNode // ad -> düğüm
 	byID  map[[16]byte]*meshNode
+	byPub map[string]*meshNode // base64 açık anahtar -> düğüm
+	vpn   *udpVPN
 	udp   *net.UDPConn
 }
 
 func newMeshCoord(s *Server) *meshCoord {
-	return &meshCoord{srv: s, nodes: map[string]*meshNode{}, byID: map[[16]byte]*meshNode{}}
+	return &meshCoord{srv: s, nodes: map[string]*meshNode{}, byID: map[[16]byte]*meshNode{},
+		byPub: map[string]*meshNode{}, vpn: newUDPVPN(s)}
 }
 
 func (m *meshCoord) udpPort() int {
@@ -105,6 +112,7 @@ func (m *meshCoord) prune(valid map[string]bool) {
 			n.conn.Close()
 			delete(m.nodes, name)
 			delete(m.byID, n.id)
+			delete(m.byPub, n.pub)
 		}
 	}
 	m.broadcastLocked()
@@ -123,8 +131,11 @@ func (m *meshCoord) peersFor(self *meshNode) []MeshPeer {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := []MeshPeer{}
+	if !self.peer {
+		return out
+	}
 	for _, n := range m.nodes {
-		if n == self {
+		if n == self || !n.peer {
 			continue
 		}
 		out = append(out, MeshPeer{Name: n.name, IP: n.ip.String(), Key: n.pub, Endpoints: n.endpoints(), Exit: n.exit})
@@ -160,6 +171,7 @@ func (m *meshCoord) handleControl(c net.Conn, req *http.Request, u User) {
 	n := &meshNode{name: u.Name, ip: ip, pub: base64.StdEncoding.EncodeToString(key),
 		local: parseEndpoints(req.Header.Get("X-Mesh-Endpoints")), seen: time.Now(),
 		exit:   req.Header.Get("X-Mesh-Exit") == "1",
+		peer:   req.Header.Get("X-Mesh-Peer") != "0",
 		notify: make(chan struct{}, 1), conn: c}
 	rand.Read(n.id[:])
 	rand.Read(n.pingKey[:])
@@ -168,9 +180,11 @@ func (m *meshCoord) handleControl(c net.Conn, req *http.Request, u User) {
 	if old := m.nodes[u.Name]; old != nil {
 		old.conn.Close()
 		delete(m.byID, old.id)
+		delete(m.byPub, old.pub)
 	}
 	m.nodes[u.Name] = n
 	m.byID[n.id] = n
+	m.byPub[n.pub] = n
 	m.broadcastLocked()
 	m.mu.Unlock()
 	m.srv.logf("mesh: %s katıldı / joined (%s)", u.Name, ip)
@@ -180,6 +194,7 @@ func (m *meshCoord) handleControl(c net.Conn, req *http.Request, u User) {
 		if m.nodes[u.Name] == n {
 			delete(m.nodes, u.Name)
 			delete(m.byID, n.id)
+			delete(m.byPub, n.pub)
 			m.broadcastLocked()
 		}
 		m.mu.Unlock()
@@ -199,7 +214,7 @@ func (m *meshCoord) handleControl(c net.Conn, req *http.Request, u User) {
 	}
 	self := &MeshPeer{Name: n.name, IP: n.ip.String(), Key: n.pub}
 	if err := send(meshMsg{Type: "hello", ID: hex.EncodeToString(n.id[:]), PingKey: hex.EncodeToString(n.pingKey[:]),
-		UDPPort: m.udpPort(), Self: self}); err != nil {
+		UDPPort: m.udpPort(), Self: self, SrvKey: m.vpn.pubB64(), Gateway: m.srv.gw.Addr().String()}); err != nil {
 		return
 	}
 	// İstemci kapatınca fark etmek için okuma döngüsü
@@ -248,45 +263,81 @@ func pingMAC(key []byte, id []byte, ts []byte) []byte {
 // serveUDP: imzalı ping'lerle cihazların dış adreslerini öğrenir (STUN benzeri).
 // Ping: [5][id:16][ts:8][mac:16]   Pong: [6][ip:4][port:2]
 func (m *meshCoord) serveUDP(conn *net.UDPConn) {
-	buf := make([]byte, 1500)
+	m.vpn.conn = conn
+	batch := newUDPBatch(conn, udpBatchSize)
+	bufs := make([][]byte, udpBatchSize)
+	for i := range bufs {
+		bufs[i] = make([]byte, udpBufSize)
+	}
+	sizes := make([]int, udpBatchSize)
+	srcs := make([]netip.AddrPort, udpBatchSize)
 	for {
-		n, src, err := conn.ReadFromUDPAddrPort(buf)
+		cnt, err := batch.ReadBatch(bufs, sizes, srcs)
 		if err != nil {
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			time.Sleep(time.Millisecond)
+			continue
+		}
+		now := time.Now()
+		for i := 0; i < cnt; i++ {
+			n := sizes[i]
+			if n == 0 {
 				continue
 			}
-			return
+			pkt, src := bufs[i][:n], netip.AddrPortFrom(srcs[i].Addr().Unmap(), srcs[i].Port())
+			switch pkt[0] {
+			case msgData:
+				m.vpn.handleData(pkt, src, now)
+			case msgInit:
+				m.vpn.handleInit(pkt, src)
+			case msgSrvPing:
+				if n == 41 {
+					m.handlePing(conn, pkt, src)
+				}
+			}
 		}
-		if n != 41 || buf[0] != msgSrvPing {
-			continue
-		}
-		var id [16]byte
-		copy(id[:], buf[1:17])
-		ts := int64(binary.BigEndian.Uint64(buf[17:25]))
-		if d := time.Since(time.Unix(ts, 0)); d > 2*time.Minute || d < -2*time.Minute {
-			continue
-		}
-		m.mu.Lock()
-		node := m.byID[id]
-		if node == nil || !hmac.Equal(buf[25:41], pingMAC(node.pingKey[:], buf[1:17], buf[17:25])) {
-			m.mu.Unlock()
-			continue
-		}
-		src = netip.AddrPortFrom(src.Addr().Unmap(), src.Port())
-		changed := node.public != src
-		node.public = src
-		node.seen = time.Now()
-		if changed {
-			m.broadcastLocked()
-		}
-		m.mu.Unlock()
-		var pong [7]byte
-		pong[0] = msgSrvPong
-		a := src.Addr().As4()
-		copy(pong[1:5], a[:])
-		binary.BigEndian.PutUint16(pong[5:], src.Port())
-		conn.WriteToUDPAddrPort(pong[:], src)
 	}
+}
+
+func (m *meshCoord) handlePing(conn *net.UDPConn, buf []byte, src netip.AddrPort) {
+	var id [16]byte
+	copy(id[:], buf[1:17])
+	ts := int64(binary.BigEndian.Uint64(buf[17:25]))
+	if d := time.Since(time.Unix(ts, 0)); d > 2*time.Minute || d < -2*time.Minute {
+		return
+	}
+	m.mu.Lock()
+	node := m.byID[id]
+	if node == nil || !hmac.Equal(buf[25:41], pingMAC(node.pingKey[:], buf[1:17], buf[17:25])) {
+		m.mu.Unlock()
+		return
+	}
+	changed := node.public != src
+	node.public = src
+	node.seen = time.Now()
+	if changed {
+		m.broadcastLocked()
+	}
+	m.mu.Unlock()
+	var pong [7]byte
+	pong[0] = msgSrvPong
+	a := src.Addr().As4()
+	copy(pong[1:5], a[:])
+	binary.BigEndian.PutUint16(pong[5:], src.Port())
+	conn.WriteToUDPAddrPort(pong[:], src)
+}
+
+// ipForKey: kontrol kanalıyla kayıtlı cihazın açık anahtarından tünel IP'si.
+func (m *meshCoord) ipForKey(pub string) (netip.Addr, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := m.byPub[pub]
+	if n == nil {
+		return netip.Addr{}, false
+	}
+	return n.ip, true
 }
 
 type MeshNodeInfo struct {

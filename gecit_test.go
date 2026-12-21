@@ -447,9 +447,25 @@ func TestMeshDirect(t *testing.T) {
 		mb.send(b, netip.MustParseAddrPort(ma.conn.LocalAddr().String()))
 		noPkt(t, da.out, "sizma-"+dst)
 	}
-	// Mesh olmayan hedefe TrySend yapılmaz (sunucu tüneline gider)
-	if ma.TrySend(ipPacket("10.8.0.2", "8.8.8.8", "dis")) {
-		t.Fatal("mesh dışı hedef doğrudan gönderildi")
+	// İnternet hedefi: sunucuya UDP hızlı yoldan gitmeli ve sunucu TUN'una ulaşmalı
+	for i := 0; i < 50 && !ma.UDPActive(); i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !ma.UDPActive() {
+		t.Fatal("sunucuya UDP hızlı yol kurulamadı")
+	}
+	if !ma.TrySend(ipPacket("10.8.0.2", "8.8.8.8", "udp-internet")) {
+		t.Fatal("UDP hızlı yol gönderemedi")
+	}
+	waitPkt(t, env.dev.out, "udp-internet")
+	// Sunucudan istemciye UDP ile dönüş
+	env.dev.in <- ipPacket("8.8.8.8", "10.8.0.2", "udp-donus")
+	waitPkt(t, da.out, "udp-donus")
+	// Sahte kaynak: istemci başkası adına UDP'den gönderemez
+	ma.TrySend(ipPacket("10.8.0.3", "8.8.8.8", "udp-sahte"))
+	noPkt(t, env.dev.out, "udp-sahte")
+	if s := env.srv.Sessions(); len(s) != 0 {
+		_ = s // TLS oturumu yok; UDP istatistikleri oturumla birlikte raporlanır
 	}
 	if n := env.srv.mesh.Nodes(); len(n) != 2 {
 		t.Fatalf("koordinatör düğümleri: %+v", n)

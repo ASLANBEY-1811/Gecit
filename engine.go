@@ -97,6 +97,7 @@ type EngineStatus struct {
 	RX      uint64      `json:"rx"`
 	TX      uint64      `json:"tx"`
 	Full    bool        `json:"full_tunnel"`
+	UDP     bool        `json:"udp"`                  // VPN UDP hızlı yoldan akıyor
 	RTT     float64     `json:"rtt_ms,omitempty"`     // sunucuya gecikme
 	RTTAvg  float64     `json:"rtt_avg_ms,omitempty"` // ortalama
 	DNSName string      `json:"dns_name,omitempty"`   // bu cihazın adı (ör. laptop.gecit)
@@ -152,6 +153,9 @@ func (e *Engine) Status() EngineStatus {
 	st.DNSName = e.dnsName
 	e.mu.Unlock()
 	if m := e.mesh.Load(); m != nil {
+		st.UDP = m.UDPActive()
+	}
+	if m := e.mesh.Load(); m != nil && m.peerMode {
 		on, pub, peers := m.Status()
 		ex, act := m.ExitStatus()
 		st.Mesh = &MeshStatus{Online: on, Public: pub, Peers: peers, Exit: ex, ExitActive: act, Offering: m.advertiseExit.Load()}
@@ -168,7 +172,7 @@ func (e *Engine) Connect(profile string, cfg ClientConfig, save func(ClientConfi
 	if cfg.TunName == "" {
 		cfg.TunName = "gecit0"
 	}
-	if cfg.Mesh && cfg.MeshKey == "" {
+	if cfg.MeshKey == "" {
 		cfg.MeshKey = base64.StdEncoding.EncodeToString(newKey().Bytes())
 		if save != nil {
 			if err := save(cfg); err != nil {
@@ -272,10 +276,9 @@ func (e *Engine) run(ctx context.Context, cfg *ClientConfig) error {
 				return err
 			}
 			go tunReader(dev, out, e.mesh.Load, &e.tx)
-			if cfg.Mesh {
-				if err := e.startMesh(cfg, info, server, dev, cl); err != nil {
-					log.Printf("uyarı: mesh başlatılamadı / mesh failed: %v", err)
-				}
+			// Mesh nesnesi her zaman başlar: sunucuya UDP hızlı yol için de kullanılır.
+			if err := e.startMesh(cfg, info, server, dev, cl); err != nil {
+				log.Printf("uyarı: UDP/mesh başlatılamadı, yalnızca TLS / UDP/mesh failed, TLS only: %v", err)
 			}
 		}
 		e.mu.Lock()
@@ -333,6 +336,8 @@ func (e *Engine) startMesh(cfg *ClientConfig, info *tunnelInfo, server netip.Add
 		return err
 	}
 	m.subnet = info.Addr.Masked()
+	m.peerMode = cfg.Mesh
+	m.noUDP = cfg.NoUDP
 	if cfg.OfferExit {
 		if cfg.FullTunnel {
 			log.Printf("uyarı: çıkış noktası olmak için 'Tüm trafik VPN'den' kapalı olmalı / disable full tunnel to offer exit")
@@ -351,7 +356,7 @@ func (e *Engine) startMesh(cfg *ClientConfig, info *tunnelInfo, server netip.Add
 		log.Printf("internet çıkışı / exit node: %s", cfg.ExitNode)
 	}
 	if cfg.FullTunnel {
-		// Mesh UDP'si tünele girmesin: soketi fiziksel arayüze bağla.
+		// UDP soketi tünele girmesin: fiziksel arayüze bağla.
 		if err := platBindPhysical(m.conn); err != nil {
 			log.Printf("uyarı: mesh soketi fiziksel arayüze bağlanamadı: %v", err)
 		}

@@ -80,9 +80,9 @@ nx gcla cat /proc/net/route | awk '$2=="0164A8C0" && $8=="FFFFFFFF"' | grep -q .
 
 nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_DNS=file GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a.log 2>&1 &
 nsenter --net=$NS/gclb env GECIT_HOME=$W/b $BIN connect -config $W/srv/beta.json > $W/b.log 2>&1 &
-for i in $(seq 1 40); do grep -q "direct link" $W/a.log && grep -q "direct link" $W/b.log && break; sleep 0.3; done
+for i in $(seq 1 40); do grep -q "beta ile doğrudan" $W/a.log && grep -q "alfa ile doğrudan" $W/b.log && break; sleep 0.3; done
 grep -q "mesh_key" $W/srv/alfa.json && ok "mesh anahtarı üretilip kaydedildi" || bad "mesh anahtarı kaydedilmedi"
-grep -q "direct link" $W/a.log && ok "alfa<->beta doğrudan P2P bağlantı" || { bad "P2P kurulamadı"; tail -5 $W/a.log $W/b.log; }
+grep -q "beta ile doğrudan" $W/a.log && ok "alfa<->beta doğrudan P2P bağlantı" || { bad "P2P kurulamadı"; tail -5 $W/a.log $W/b.log; }
 nx gclb curl -s -m 3 http://198.51.100.2/ >/dev/null && bad "mesh-only istemci internete tünelden çıktı" || ok "beta (bölünmüş tünel) internete tünelden çıkmıyor"
 (nx gclb python3 -c "
 import socket;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('10.8.0.3',9000));s.listen(1)
@@ -120,7 +120,7 @@ c,a=s.accept();c.sendall(b'relay-ok');c.close()" &) ; sleep 0.5
 r=$(nx gcla python3 -c "
 import socket;s=socket.create_connection(('10.8.0.3',9001),5);print(s.recv(100).decode())")
 [ "$r" = "relay-ok" ] && ok "P2P yokken trafik sunucu üzerinden akıyor" || bad "aktarma çalışmadı: '$r'"
-grep -q "direct link" $W/a2.log && bad "UDP engelliyken doğrudan bağlantı raporlandı" || ok "UDP engelliyken doğrudan bağlantı yok (beklenen)"
+grep -q "beta ile doğrudan" $W/a2.log && bad "P2P engelliyken eşler arası doğrudan bağlantı raporlandı" || ok "P2P engelliyken eşler arası doğrudan bağlantı yok (beklenen)"
 nsenter --net=$NS/gsrv iptables -D FORWARD -p udp -s 192.168.100.0/24 -d 192.168.100.0/24 -j DROP
 
 echo "== exit node: internete beta üzerinden çıkış"
@@ -143,7 +143,7 @@ P
 nsenter --net=$NS/gclb env GECIT_HOME=$W/b $BIN connect -config $W/srv/beta.json > $W/b3.log 2>&1 &
 sleep 1
 nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_DNS=file GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a3.log 2>&1 &
-for i in $(seq 1 40); do grep -q "direct link" $W/a3.log && break; sleep 0.3; done
+for i in $(seq 1 40); do grep -q "beta ile doğrudan" $W/a3.log && break; sleep 0.3; done
 sleep 1
 grep -q "exit node" $W/b3.log && ok "beta çıkış noktası oldu" || bad "beta çıkış noktası değil: $(grep -i exit $W/b3.log)"
 r=$(nx gcla curl -s -m 5 http://198.51.100.2:8080/)
@@ -155,6 +155,26 @@ python3 - "$W/srv/alfa.json" <<'P'
 import json,sys
 a=json.load(open(sys.argv[1])); a.update(exit_node=""); json.dump(a,open(sys.argv[1],"w"))
 P
+
+echo "== VPN UDP hızlı yol ve engelli ağda TLS'e dönüş"
+pkill -INT -f "gecit connect"; sleep 1.5
+python3 - "$W/srv/alfa.json" <<'P'
+import json,sys
+a=json.load(open(sys.argv[1])); a.update(full_tunnel=True, mesh=False, exit_node=""); json.dump(a,open(sys.argv[1],"w"))
+P
+nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_DNS=file GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a4.log 2>&1 &
+for i in $(seq 1 30); do grep -q "sunucu ile doğrudan" $W/a4.log && break; sleep 0.3; done
+grep -q "sunucu ile doğrudan" $W/a4.log && ok "VPN UDP hızlı yolu kuruldu (mesh kapalıyken de)" || bad "UDP hızlı yol yok"
+r=$(nx gcla curl -s -m 5 http://198.51.100.2/); [ "$r" = "internet-merhaba" ] && ok "internet UDP hızlı yoldan çalışıyor" || bad "UDP internet: '$r'"
+pkill -INT -f "gecit connect"; sleep 1.5
+nx gsrv iptables -I INPUT -p udp --dport 443 -j DROP     # sıkı engelli ağ: UDP kapalı
+nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_DNS=file GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a5.log 2>&1 &
+for i in $(seq 1 30); do grep -q "connected ✓" $W/a5.log && break; sleep 0.3; done
+sleep 4
+r=$(nx gcla curl -s -m 5 http://198.51.100.2/); [ "$r" = "internet-merhaba" ] && ok "UDP engelliyken TLS (HTTPS) yoluyla çalışıyor" || bad "TLS'e dönüş: '$r'"
+grep -q "sunucu ile doğrudan" $W/a5.log && bad "UDP engelliyken UDP kuruldu?" || ok "UDP engelliyken UDP kullanılmadı (beklenen)"
+nx gsrv iptables -D INPUT -p udp --dport 443 -j DROP
+pkill -INT -f "gecit connect"; sleep 1.5
 
 echo "== güvenlik / security"
 # Yanlış token

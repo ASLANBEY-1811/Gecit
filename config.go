@@ -62,6 +62,7 @@ type ClientConfig struct {
 	MeshKey    string   `json:"mesh_key,omitempty"`   // X25519 özel anahtar (otomatik üretilir)
 	ExitNode   string   `json:"exit_node,omitempty"`  // internete bu mesh cihazı üzerinden çık
 	OfferExit  bool     `json:"offer_exit,omitempty"` // bu cihazı çıkış noktası yap (yalnızca Linux)
+	NoUDP      bool     `json:"no_udp,omitempty"`     // UDP hızlı yolu kapat, yalnızca TLS (sıkı engellemeli ağlar)
 	Routes     []string `json:"routes,omitempty"`     // full_tunnel=false ise yalnızca bunlar
 	SetDNS     bool     `json:"set_dns"`
 	BlockIPv6  bool     `json:"block_ipv6"` // IPv6 sızıntısını engelle

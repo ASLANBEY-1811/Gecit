@@ -119,7 +119,17 @@ func (s *Server) setUsers(us []User) {
 	}
 	s.mu.Unlock()
 	s.mesh.prune(valid)
+	ips := map[netip.Addr]bool{}
+	for _, u := range m {
+		if a, err := netip.ParseAddr(u.IP); err == nil {
+			ips[a] = true
+		}
+	}
+	s.mesh.vpn.prune(func(a netip.Addr) bool { return ips[a] })
 }
+
+// aclAllow: paketin gönderen için izinli olup olmadığı (erişim kuralları).
+func (s *Server) aclAllow(pkt []byte, from netip.Addr) bool { return true }
 
 func (s *Server) auth(r *http.Request) (User, bool) {
 	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -143,6 +153,9 @@ func (s *Server) tunLoop() error {
 		dst, ok := ipv4Dst(buf[:n])
 		if !ok {
 			continue
+		}
+		if s.mesh.vpn.trySend(dst, buf[:n], time.Now()) {
+			continue // UDP hızlı yol
 		}
 		s.mu.RLock()
 		ss := s.sess[dst]
@@ -258,6 +271,7 @@ func (s *Server) handleTunnel(c net.Conn, br *bufio.Reader, u User) {
 	}
 	s.sess[ip] = ss
 	s.mu.Unlock()
+	s.mesh.vpn.reset(ip)
 	defer func() {
 		s.mu.Lock()
 		if s.sess[ip] == ss {
@@ -303,6 +317,9 @@ func (s *Server) handleTunnel(c net.Conn, br *bufio.Reader, u User) {
 		if src, ok := ipv4Src(buf[:n]); !ok || src != ip {
 			continue
 		}
+		if !s.aclAllow(buf[:n], ip) {
+			continue
+		}
 		ss.rx.Add(uint64(n))
 		if _, err := s.dev.Write(buf[:n]); err != nil {
 			s.logf("tun yazma hatası: %v", err)
@@ -313,6 +330,7 @@ func (s *Server) handleTunnel(c net.Conn, br *bufio.Reader, u User) {
 // ---- yönetim paneli için durum ----
 
 type SessionInfo struct {
+	UDP    bool      `json:"udp"` // UDP hızlı yol etkin
 	User   string    `json:"user"`
 	IP     string    `json:"ip"`
 	Remote string    `json:"remote"`
@@ -326,7 +344,8 @@ func (s *Server) Sessions() []SessionInfo {
 	defer s.mu.RUnlock()
 	out := []SessionInfo{}
 	for _, ss := range s.sess {
-		out = append(out, SessionInfo{ss.user, ss.ip.String(), ss.remote, ss.since, ss.rx.Load(), ss.tx.Load()})
+		udp, urx, utx := s.mesh.vpn.stats(ss.ip)
+		out = append(out, SessionInfo{udp, ss.user, ss.ip.String(), ss.remote, ss.since, ss.rx.Load() + urx, ss.tx.Load() + utx})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].User < out[j].User })
 	return out

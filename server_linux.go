@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // iptables kuralını ekler (zaten varsa eklemez) ve silme işlevi döndürür.
@@ -105,6 +106,11 @@ func runServer(cfgPath string) error {
 		cl.add(func() { uc.Close() })
 		srv.mesh.udp = uc
 		go srv.mesh.serveUDP(uc)
+		go func() { // sessiz UDP oturumlarını temizle
+			for range time.Tick(time.Minute) {
+				srv.mesh.vpn.prune(nil)
+			}
+		}()
 		log.Printf("mesh koordinatörü / coordinator: udp %s", cfg.MeshUDP)
 	}
 
