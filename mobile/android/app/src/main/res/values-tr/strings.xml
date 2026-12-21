@@ -24,4 +24,5 @@
     <string name="change">Bağlantıyı değiştir</string>
     <string name="via_udp">UDP hızlı yol</string>
     <string name="via_tls">TLS (HTTPS görünümlü)</string>
+    <string name="devices_line">Cihazlar: %1$d (%2$d doğrudan)</string>
 </resources>

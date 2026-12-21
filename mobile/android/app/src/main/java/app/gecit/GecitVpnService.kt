@@ -9,12 +9,14 @@ import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import app.gecit.proto.Ip
+import app.gecit.proto.Mesh
 import app.gecit.proto.MeshCrypto
-import app.gecit.proto.ServerUdp
+import app.gecit.proto.Prefix
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.DatagramSocket
-import java.net.InetSocketAddress
+import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -28,6 +30,8 @@ class GecitVpnService : VpnService() {
         @Volatile var error: String? = null
         @Volatile var tunnelIp: String? = null
         @Volatile var udpActive = false
+        @Volatile var peersDirect = 0
+        @Volatile var peersTotal = 0
         val rx = AtomicLong()
         val tx = AtomicLong()
     }
@@ -36,10 +40,9 @@ class GecitVpnService : VpnService() {
     private var worker: Thread? = null
     @Volatile private var tun: ParcelFileDescriptor? = null
     private val current = AtomicReference<TunnelConnection?>()
-    // UDP hızlı yol: kontrol kanalı sunucunun anahtarını bildirir, ServerUdp şifreli UDP oturumunu yürütür.
+    // Mesh motoru: sunucuya UDP hızlı yol + cihazlar arası P2P; kontrol kanalı anahtar ve eşleri bildirir.
     @Volatile private var control: MeshControl? = null
-    @Volatile private var udp: ServerUdp? = null
-    @Volatile private var udpServerKey: ByteArray? = null
+    @Volatile private var mesh: Mesh? = null
     private val tunWriteLock = Any()
     @Volatile private var tunOut: FileOutputStream? = null
 
@@ -60,7 +63,7 @@ class GecitVpnService : VpnService() {
     private fun stop() {
         running = false
         control?.stop(); control = null
-        udp?.close(); udp = null; udpActive = false
+        mesh?.close(); mesh = null; udpActive = false; peersDirect = 0; peersTotal = 0
         current.getAndSet(null)?.close()
         worker?.interrupt()
         try { tun?.close() } catch (_: Exception) {}
@@ -82,7 +85,7 @@ class GecitVpnService : VpnService() {
                     tun = establish(p, conn.info) ?: throw java.io.IOException("VPN permission missing")
                     tunOut = FileOutputStream(tun!!.fileDescriptor)
                     startTunReader(tun!!)
-                    startUdp(p)
+                    startMesh(p, conn.info)
                 }
                 current.set(conn)
                 tunnelIp = conn.info.address
@@ -139,9 +142,12 @@ class GecitVpnService : VpnService() {
                     val n = inp.read(buf)
                     if (n <= 0) continue
                     if (buf[0].toInt() ushr 4 != 4) continue // IPv6: düşür
-                    // Önce UDP hızlı yol; yoksa TLS tüneli.
-                    val u = udp
-                    if (u != null && u.send(buf, n)) { tx.addAndGet(n.toLong()); continue }
+                    // Önce doğrudan eş (P2P) ya da sunucuya UDP hızlı yol; yoksa TLS tüneli.
+                    val m = mesh
+                    if (m != null) {
+                        m.filter.recordOut(buf, n) // kendi başlattığımız akışların cevapları içeri alınsın
+                        if (m.send(buf, n)) { tx.addAndGet(n.toLong()); continue }
+                    }
                     val c = current.get() ?: continue
                     try { c.send(buf, n); tx.addAndGet(n.toLong()) } catch (e: Exception) { c.close() }
                 }
@@ -154,33 +160,34 @@ class GecitVpnService : VpnService() {
         synchronized(tunWriteLock) { out.write(b, 0, len) }
     }
 
-    /** UDP hızlı yolu başlatır: sunucu anahtarı kontrol kanalından gelir. */
-    private fun startUdp(p: Profile) {
-        val static = MeshCrypto.KeyPair.generate()
-        val ctl = MeshControl(p, { protect(it) }, static.pub) { hello ->
-            if (udpServerKey?.contentEquals(hello.serverKey) == true) return@MeshControl
-            udp?.close()
-            try {
-                val s = DatagramSocket()
-                protect(s)
-                val u = ServerUdp(s, InetSocketAddress(p.host, hello.udpPort), hello.serverKey, static) { plain ->
-                    rx.addAndGet(plain.size.toLong())
-                    try { writeTun(plain, plain.size) } catch (_: Exception) {}
-                }
-                udp = u
-                udpServerKey = hello.serverKey
-                u.start()
-            } catch (_: Exception) {}
-        }
-        control = ctl
-        Thread({ ctl.loop() }, "gecit-control").apply { isDaemon = true; start() }
+    /** Mesh motorunu başlatır: sunucuya UDP hızlı yol + (açıksa) cihazlar arası P2P. */
+    private fun startMesh(p: Profile, info: TunnelInfo) {
+        val self = Ip.parse(info.address) ?: return
+        try {
+            val static = MeshCrypto.KeyPair.generate()
+            val sock = DatagramSocket()
+            protect(sock)
+            val m = Mesh(sock, static, self, Prefix(self, info.prefix), InetAddress.getByName(p.host), p.mesh) { plain ->
+                rx.addAndGet(plain.size.toLong())
+                try { writeTun(plain, plain.size) } catch (_: Exception) {}
+            }
+            m.start()
+            mesh = m
+            val ctl = MeshControl(p, { protect(it) }, static.pub, p.mesh, { m.localEndpoints() }, m::onHello, m::onPeers)
+            control = ctl
+            Thread({ ctl.loop() }, "gecit-control").apply { isDaemon = true; start() }
+        } catch (_: Exception) { return }
         Thread({ // arayüz için durum
             while (running) {
-                udpActive = udp?.active() == true
+                val m = mesh
+                udpActive = m?.udpActive() == true
+                val ps = m?.peerInfo().orEmpty()
+                peersTotal = ps.size
+                peersDirect = ps.count { it.direct }
                 try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
             }
             udpActive = false
-        }, "gecit-udp-status").apply { isDaemon = true; start() }
+        }, "gecit-mesh-status").apply { isDaemon = true; start() }
     }
 
     private fun pump(c: TunnelConnection, fd: ParcelFileDescriptor) {

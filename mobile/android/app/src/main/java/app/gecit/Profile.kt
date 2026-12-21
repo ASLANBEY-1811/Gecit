@@ -12,11 +12,13 @@ data class Profile(
     val pin: String,
     val token: String,
     val fullTunnel: Boolean,
+    val mesh: Boolean = true, // cihazlar arası doğrudan bağlantı (P2P)
 ) {
     fun toUri(): String = Uri.Builder().scheme("gecit")
         .encodedAuthority("$token@${if (host.contains(':')) "[$host]" else host}:$port")
         .appendQueryParameter("sni", sni).appendQueryParameter("pin", pin)
         .appendQueryParameter("full", if (fullTunnel) "1" else "0")
+        .appendQueryParameter("mesh", if (mesh) "1" else "0")
         .fragment(name).build().toString()
 
     companion object {
@@ -31,6 +33,7 @@ data class Profile(
                 name = u.fragment ?: host, host = host, port = u.port,
                 sni = u.getQueryParameter("sni") ?: host, pin = pin, token = token,
                 fullTunnel = u.getQueryParameter("full") != "0",
+                mesh = u.getQueryParameter("mesh") == "1",
             )
         } catch (e: Exception) { null }
 

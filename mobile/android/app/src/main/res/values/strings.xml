@@ -26,4 +26,5 @@
     <string name="change">Change link</string>
     <string name="via_udp">UDP fast path</string>
     <string name="via_tls">TLS (HTTPS-looking)</string>
+    <string name="devices_line">Devices: %1$d (%2$d direct)</string>
 </resources>

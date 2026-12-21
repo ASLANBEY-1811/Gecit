@@ -1,14 +1,17 @@
 package app.gecit
 
-// Kotlin istemcisi <-> Go sunucusu: TLS tüneli, kontrol kanalı, kuantum sonrası
-// hibrit UDP el sıkışması ve iki yönde şifreli paket.
+// Kotlin (Android protokol katmanı) <-> Go sunucusu birlikte çalışma testi.
+//   udp <uri> <done>                 : sunucuya kuantum sonrası UDP hızlı yol
+//   mesh <uri> <done> <role> <pub>   : Go eşiyle doğrudan P2P (role: initiator|responder)
 
+import app.gecit.proto.Ip
+import app.gecit.proto.Mesh
 import app.gecit.proto.MeshCrypto
-import app.gecit.proto.ServerUdp
+import app.gecit.proto.Prefix
 import java.io.File
 import java.net.DatagramSocket
 import java.net.InetAddress
-import java.net.InetSocketAddress
+import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -28,36 +31,50 @@ fun ipv4Udp(src: String, dst: String, payload: String): ByteArray {
 
 fun fail(msg: String): Nothing { System.err.println("HATA: $msg"); exitProcess(1) }
 
+fun waitFor(ms: Long, cond: () -> Boolean): Boolean {
+    val end = System.currentTimeMillis() + ms
+    while (!cond()) { if (System.currentTimeMillis() > end) return false; Thread.sleep(100) }
+    return true
+}
+
 fun main(args: Array<String>) {
-    val p = Profile.parse(File(args[0]).readText())
+    val mode = args[0]
+    val p = Profile.parse(File(args[1]).readText())
     val conn = TunnelConnection.open(p) { true }
     println("✓ TLS tüneli: ${conn.info.address}/${conn.info.prefix}")
-    val static = MeshCrypto.KeyPair.generate()
-    var hello: MeshControl.Hello? = null
-    val gotHello = CountDownLatch(1)
-    val ctl = MeshControl(p, { true }, static.pub) { h -> hello = h; gotHello.countDown() }
-    thread(isDaemon = true) { ctl.loop() }
-    if (!gotHello.await(20, TimeUnit.SECONDS)) fail("kontrol kanalından hello gelmedi")
-    val h = hello!!
-    println("✓ kontrol kanalı: sunucu UDP :${h.udpPort}, ağ geçidi ${h.gateway}")
-    val reply = CountDownLatch(1)
-    val udp = ServerUdp(DatagramSocket(), InetSocketAddress(p.host, h.udpPort), h.serverKey, static) { plain ->
-        if (String(plain, Charsets.ISO_8859_1).contains("go-reply-udp")) reply.countDown()
+    var static = MeshCrypto.KeyPair.generate()
+    if (mode == "mesh") { // istenen rolü anahtar sırasıyla seç
+        val other = Base64.getDecoder().decode(File(args[4]).readText().trim())
+        val wantInit = args[3] == "initiator"
+        while ((MeshCrypto.compare(static.pub, other) < 0) != wantInit) static = MeshCrypto.KeyPair.generate()
     }
-    udp.start()
-    val until = System.currentTimeMillis() + 20_000
-    while (!udp.active() && System.currentTimeMillis() < until) Thread.sleep(100)
-    if (!udp.active()) fail("UDP el sıkışması tamamlanmadı (X25519 + ML-KEM-768)")
-    println("✓ kuantum sonrası hibrit UDP el sıkışması tamam")
-    val pkt = ipv4Udp(conn.info.address, "8.8.8.8", "kotlin-udp")
+    val self = Ip.parse(conn.info.address)!!
+    val reply = CountDownLatch(1)
+    val want = if (mode == "mesh") "go-p2p" else "go-reply-udp"
+    val mesh = Mesh(DatagramSocket(), static, self, Prefix(self, conn.info.prefix), InetAddress.getByName(p.host), mode == "mesh") { plain ->
+        if (String(plain, Charsets.ISO_8859_1).contains(want)) reply.countDown()
+    }
+    mesh.start()
+    val ctl = MeshControl(p, { true }, static.pub, mode == "mesh", { mesh.localEndpoints() }, mesh::onHello, mesh::onPeers)
+    thread(isDaemon = true) { ctl.loop() }
+    if (!waitFor(20_000) { mesh.udpActive() }) fail("sunucuya UDP el sıkışması tamamlanmadı")
+    println("✓ sunucuya kuantum sonrası UDP hızlı yol")
+    val pkt: ByteArray
+    if (mode == "mesh") {
+        if (!waitFor(30_000) { mesh.peerInfo().any { it.name == "beta" && it.direct } }) fail("beta ile doğrudan P2P kurulamadı (${args[3]})")
+        println("✓ beta ile doğrudan P2P (telefon ${args[3]})")
+        pkt = ipv4Udp(conn.info.address, "10.8.0.3", "kotlin-p2p")
+    } else {
+        pkt = ipv4Udp(conn.info.address, "8.8.8.8", "kotlin-udp")
+    }
     val end = System.currentTimeMillis() + 30_000
     while (reply.count > 0 && System.currentTimeMillis() < end) {
-        if (!udp.send(pkt, pkt.size)) fail("UDP gönderilemedi")
+        if (!mesh.send(pkt, pkt.size)) fail("UDP/P2P gönderilemedi")
         reply.await(500, TimeUnit.MILLISECONDS)
     }
-    if (reply.count > 0) fail("Go sunucusunun cevabı UDP'den gelmedi")
-    println("✓ iki yönde şifreli UDP paketi")
-    File(args[1]).writeText("ok")
-    udp.close(); ctl.stop(); conn.close()
+    if (reply.count > 0) fail("Go tarafının paketi gelmedi")
+    println("✓ iki yönde şifreli paket ($mode)")
+    File(args[2]).writeText("ok")
+    mesh.close(); ctl.stop(); conn.close()
     exitProcess(0)
 }

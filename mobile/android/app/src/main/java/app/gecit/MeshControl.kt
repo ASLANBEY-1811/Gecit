@@ -1,5 +1,8 @@
 package app.gecit
 
+import app.gecit.proto.Json
+import app.gecit.proto.obj
+import app.gecit.proto.str
 import java.io.BufferedInputStream
 import java.io.IOException
 import java.net.Socket
@@ -7,17 +10,19 @@ import java.util.Base64
 import javax.net.ssl.SSLSocket
 
 /**
- * Sunucunun kontrol kanalı (GET /mesh, NDJSON akışı). Telefon kendini UDP anahtarıyla
- * kaydeder ve sunucunun UDP hızlı yol anahtarını öğrenir. P2P'ye katılmaz (X-Mesh-Peer: 0).
+ * Sunucunun kontrol kanalı (GET /mesh, NDJSON akışı): cihaz kendini anahtarı ve
+ * yerel adresleriyle kaydeder; sunucu UDP anahtarını, eş listesini ve erişim
+ * kurallarını bildirir. Kopunca yeniden bağlanır.
  */
 class MeshControl(
     private val p: Profile,
     private val protect: (Socket) -> Boolean,
     private val myPub: ByteArray,
-    private val onHello: (Hello) -> Unit,
+    private val peerMode: Boolean,
+    private val endpoints: () -> List<String>,
+    private val onHello: (Map<String, Any?>) -> Unit,
+    private val onPeers: (Map<String, Any?>) -> Unit,
 ) {
-    class Hello(val serverKey: ByteArray, val gateway: String, val udpPort: Int)
-
     @Volatile private var running = true
     @Volatile private var sock: SSLSocket? = null
 
@@ -39,9 +44,11 @@ class MeshControl(
         val s = TunnelConnection.openTls(p, protect)
         sock = s
         try {
+            val eps = endpoints().joinToString(",")
             s.outputStream.write(("GET /mesh HTTP/1.1\r\nHost: ${p.sni}\r\nUser-Agent: Mozilla/5.0\r\n" +
                 "Authorization: Bearer ${p.token}\r\nX-Mesh-Key: ${Base64.getEncoder().encodeToString(myPub)}\r\n" +
-                "X-Mesh-Endpoints: \r\nX-Mesh-Exit: 0\r\nX-Mesh-Peer: 0\r\nX-Mesh-Routes: \r\n\r\n").toByteArray())
+                "X-Mesh-Endpoints: $eps\r\nX-Mesh-Exit: 0\r\nX-Mesh-Peer: ${if (peerMode) "1" else "0"}\r\n" +
+                "X-Mesh-Routes: \r\n\r\n").toByteArray())
             s.outputStream.flush()
             val input = BufferedInputStream(s.inputStream)
             val status = TunnelConnection.readLineFrom(input)
@@ -49,19 +56,15 @@ class MeshControl(
             while (TunnelConnection.readLineFrom(input).isNotEmpty()) { /* başlıklar */ }
             s.soTimeout = 60_000 // sunucu 25 sn'de bir ping gönderir
             while (running) {
-                val line = TunnelConnection.readLineFrom(input)
-                if (!line.contains("\"type\":\"hello\"")) continue
-                val key = field(line, "server_key") ?: continue
-                val gw = field(line, "gateway") ?: continue
-                val port = Regex("\"udp_port\":(\\d+)").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: continue
-                val k = try { Base64.getDecoder().decode(key) } catch (_: IllegalArgumentException) { continue }
-                if (k.size == 32 && port in 1..65535) onHello(Hello(k, gw, port))
+                val line = TunnelConnection.readLineFrom(input, 4 shl 20)
+                val msg = try { Json.parse(line).obj() } catch (_: Exception) { continue }
+                when (msg["type"].str()) {
+                    "hello" -> onHello(msg)
+                    "peers" -> onPeers(msg)
+                }
             }
         } finally {
             try { s.close() } catch (_: IOException) {}
         }
     }
-
-    private fun field(json: String, name: String): String? =
-        Regex("\"$name\":\"([^\"]*)\"").find(json)?.groupValues?.get(1)
 }

@@ -168,15 +168,24 @@ jobs:
           mkdir -p /tmp/interop
           go test -c -o /tmp/gecit.test .
           (cd mobile/android/protocol-test && gradle --no-daemon -q installDist)
-          GECIT_INTEROP=/tmp/interop /tmp/gecit.test -test.run TestInteropServer -test.v > /tmp/interop/go.log 2>&1 &
-          GO=$!
-          for i in $(seq 1 30); do [ -f /tmp/interop/uri ] && break; sleep 1; done
-          set +e
-          mobile/android/protocol-test/build/install/gecit-interop/bin/gecit-interop /tmp/interop/uri /tmp/interop/done
-          KT=$?
-          wait $GO; GORC=$?
-          tail -15 /tmp/interop/go.log
-          [ $KT -eq 0 ] && [ $GORC -eq 0 ]
+          BIN=mobile/android/protocol-test/build/install/gecit-interop/bin/gecit-interop
+          run() { # $1: ad, $2: Go testi, gerisi: Kotlin argümanları
+            name=$1; test=$2; shift 2
+            d=/tmp/interop/$name; mkdir -p $d
+            GECIT_INTEROP=$d GECIT_INTEROP_ROLE=${ROLE:-} /tmp/gecit.test -test.run "^$test\$" -test.v > $d/go.log 2>&1 &
+            GO=$!
+            for i in $(seq 1 30); do [ -f $d/uri ] && break; sleep 1; done
+            set +e
+            $BIN "$@"; KT=$?
+            wait $GO; GORC=$?
+            set -e
+            echo "--- $name (Go) ---"; tail -8 $d/go.log
+            [ $KT -eq 0 ] && [ $GORC -eq 0 ]
+          }
+          run udp TestInteropServer udp /tmp/interop/udp/uri /tmp/interop/udp/done
+          for ROLE in initiator responder; do
+            run p2p-$ROLE TestInteropMesh mesh /tmp/interop/p2p-$ROLE/uri /tmp/interop/p2p-$ROLE/done $ROLE /tmp/interop/p2p-$ROLE/beta.pub
+          done
 
   release:
     name: Sürüm yayınla / publish release

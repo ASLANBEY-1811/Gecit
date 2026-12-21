@@ -3,7 +3,7 @@ package app.gecit
 // JVM testi için Profile (Android sürümü android.net.Uri kullanır).
 data class Profile(
     val name: String, val host: String, val port: Int, val sni: String,
-    val pin: String, val token: String, val fullTunnel: Boolean,
+    val pin: String, val token: String, val fullTunnel: Boolean, val mesh: Boolean = true,
 ) {
     companion object {
         fun parse(s: String): Profile {

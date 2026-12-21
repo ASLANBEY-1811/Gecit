@@ -11,6 +11,7 @@ import org.bouncycastle.crypto.params.HKDFParameters
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import org.bouncycastle.pqc.crypto.mlkem.MLKEMExtractor
+import org.bouncycastle.pqc.crypto.mlkem.MLKEMGenerator
 import org.bouncycastle.pqc.crypto.mlkem.MLKEMKeyGenerationParameters
 import org.bouncycastle.pqc.crypto.mlkem.MLKEMKeyPairGenerator
 import org.bouncycastle.pqc.crypto.mlkem.MLKEMParameters
@@ -162,6 +163,62 @@ object MeshCrypto {
         val keys = hkdf(ByteArray(0), ck4, "gecit transport", 64)
         // Başlatıcı: i->r ile gönderir, r->i ile alır.
         return Session(keys.copyOfRange(0, 32), keys.copyOfRange(32, 64), p.idx, remoteIdx)
+    }
+
+    class InitResult(
+        val senderIdx: Int, val peerPub: ByteArray, val ts: ByteArray,
+        val ephPub: ByteArray, val kemEK: ByteArray, val ck: ByteArray, val h: ByteArray,
+    )
+
+    /** Mesaj 1'i doğrular (yanıtlayıcı). */
+    fun consumeInit(static: KeyPair, msg: ByteArray): InitResult {
+        if (msg.size != INIT_LEN || msg[0] != MSG_INIT) throw CryptoException("init size")
+        var ck = sha256(PROTOCOL)
+        var h = sha256(ck, static.pub)
+        val senderIdx = ByteBuffer.wrap(msg).order(ByteOrder.LITTLE_ENDIAN).getInt(1)
+        val ephPub = msg.copyOfRange(5, 37)
+        h = sha256(h, ephPub)
+        val (ck1, k1) = kdf(ck, dh(static.priv, ephPub))
+        ck = ck1
+        val encS = msg.copyOfRange(37, 85)
+        val peerPub = open(k1, encS, h)
+        h = sha256(h, encS)
+        val ek = msg.copyOfRange(85, 85 + EK_LEN)
+        h = sha256(h, ek)
+        val (ck2, k2) = kdf(ck, dh(static.priv, peerPub))
+        val encT = msg.copyOfRange(85 + EK_LEN, INIT_LEN)
+        val ts = open(k2, encT, h)
+        h = sha256(h, encT)
+        return InitResult(senderIdx, peerPub, ts, ephPub, ek, ck2, h)
+    }
+
+    /** Mesaj 2'yi üretir ve oturumu kurar (yanıtlayıcı). */
+    fun createResp(ir: InitResult): Pair<ByteArray, Session> {
+        val e = KeyPair.generate()
+        val idx = randIdx()
+        var h = sha256(ir.h, e.pub)
+        var ck = kdf(ir.ck, dh(e.priv, ir.ephPub)).first
+        val enc = MLKEMGenerator(rng).generateEncapsulated(MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_768, ir.kemEK))
+        val ct = enc.encapsulation
+        if (ct.size != CT_LEN) throw CryptoException("ML-KEM ct size ${ct.size}")
+        h = sha256(h, ct)
+        ck = kdf(ck, enc.secret).first
+        val (ck4, k4) = kdf(ck, dh(e.priv, ir.peerPub))
+        val tag = seal(k4, ByteArray(0), h)
+        val msg = ByteBuffer.allocate(RESP_LEN)
+        msg.put(MSG_RESP).put(le32(idx)).put(le32(ir.senderIdx)).put(e.pub).put(ct).put(tag)
+        val keys = hkdf(ByteArray(0), ck4, "gecit transport", 64)
+        // Yanıtlayıcı: r->i ile gönderir, i->r ile alır.
+        return msg.array() to Session(keys.copyOfRange(32, 64), keys.copyOfRange(0, 32), idx, ir.senderIdx)
+    }
+
+    /** İşaretsiz bayt sırasıyla karşılaştırma (Go bytes.Compare). */
+    fun compare(a: ByteArray, b: ByteArray): Int {
+        for (i in 0 until minOf(a.size, b.size)) {
+            val x = a[i].toInt() and 0xff; val y = b[i].toInt() and 0xff
+            if (x != y) return x - y
+        }
+        return a.size - b.size
     }
 
     /** Taşıma oturumu: bir yönde gönderme, diğer yönde alma anahtarı. */

@@ -124,7 +124,8 @@ class MainActivity : Activity() {
         err.text = if (st == GecitVpnService.State.ERROR || st == GecitVpnService.State.CONNECTING) GecitVpnService.error ?: "" else ""
         stats.text = if (st == GecitVpnService.State.CONNECTED)
             "${getString(R.string.ip)}: ${GecitVpnService.tunnelIp}\n${getString(R.string.down)}: ${fmt(GecitVpnService.rx.get())}   ${getString(R.string.up)}: ${fmt(GecitVpnService.tx.get())}\n" +
-                getString(if (GecitVpnService.udpActive) R.string.via_udp else R.string.via_tls)
+                getString(if (GecitVpnService.udpActive) R.string.via_udp else R.string.via_tls) +
+                (if (GecitVpnService.peersTotal > 0) "\n" + getString(R.string.devices_line, GecitVpnService.peersTotal, GecitVpnService.peersDirect) else "")
         else ""
         profileLabel.text = p?.let { getString(R.string.profile_label, "${it.name} (${it.host})") } ?: ""
         full.visibility = if (p == null) android.view.View.GONE else android.view.View.VISIBLE

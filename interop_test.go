@@ -7,6 +7,9 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/base64"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -63,3 +66,58 @@ func TestInteropServer(t *testing.T) {
 }
 
 func netipMust(s string) netip.Addr { return netip.MustParseAddr(s) }
+
+// TestInteropMesh: Kotlin (telefon) <-> Go (bilgisayar) doğrudan P2P.
+// GECIT_INTEROP_ROLE=initiator|responder: telefonun rolü (anahtar sırasına göre).
+func TestInteropMesh(t *testing.T) {
+	dir := os.Getenv("GECIT_INTEROP")
+	if dir == "" {
+		t.Skip("GECIT_INTEROP ayarlı değil")
+	}
+	env := startServer(t)
+	ca, _ := env.store.AddUser("android")
+	cb, _ := env.store.AddUser("beta")
+	ca.Server = env.addr
+	srv := netip.MustParseAddrPort(env.addr).Addr()
+	devB := newFakeTun()
+	keyB := newKey()
+	mb, err := newMesh(keyB, devB, netip.MustParseAddr("10.8.0.3"), srv, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mb.Close()
+	cfgB := cb
+	go mb.runControl(func(ctx context.Context) (net.Conn, error) { return dialTLS(ctx, env.addr, &cfgB) }, cb.Token, cb.SNI)
+	os.WriteFile(filepath.Join(dir, "beta.pub"), []byte(base64.StdEncoding.EncodeToString(keyB.PublicKey().Bytes())), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "uri"), []byte(clientURI(ca)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(90 * time.Second)
+	for got := false; !got; {
+		select {
+		case p := <-devB.out:
+			got = bytes.Contains(p, []byte("kotlin-p2p"))
+		case <-deadline:
+			t.Fatal("Kotlin'den P2P paketi gelmedi")
+		}
+	}
+	_, _, peers := mb.Status()
+	if len(peers) != 1 || peers[0].Name != "android" || !peers[0].Direct || peers[0].RX == 0 {
+		t.Fatalf("Go tarafı: android doğrudan bağlı değil: %+v", peers)
+	}
+	t.Logf("✓ Kotlin -> Go doğrudan P2P (rol: %s)", os.Getenv("GECIT_INTEROP_ROLE"))
+	for {
+		if !mb.TrySend(ipPacket("10.8.0.3", "10.8.0.2", "go-p2p")) {
+			t.Fatal("Go -> Kotlin doğrudan gönderilemedi")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "done")); err == nil {
+			t.Log("✓ Go -> Kotlin doğrudan P2P")
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatal("Kotlin cevabı almadı")
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}

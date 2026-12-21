@@ -65,14 +65,14 @@ class TunnelConnection(private val socket: SSLSocket, val info: TunnelInfo, priv
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
         }
 
-        private fun readLine(i: InputStream): String {
+        private fun readLine(i: InputStream, max: Int = 8192): String {
             val b = ByteArrayOutputStream()
             while (true) {
                 val c = i.read()
                 if (c < 0) throw IOException("connection closed")
                 if (c == '\n'.code) break
                 if (c != '\r'.code) b.write(c)
-                if (b.size() > 8192) throw IOException("header too long")
+                if (b.size() > max) throw IOException("line too long")
             }
             return b.toString(Charsets.UTF_8.name())
         }
@@ -104,7 +104,7 @@ class TunnelConnection(private val socket: SSLSocket, val info: TunnelInfo, priv
             return s
         }
 
-        internal fun readLineFrom(i: InputStream): String = readLine(i)
+        internal fun readLineFrom(i: InputStream, max: Int = 8192): String = readLine(i, max)
 
         /** protect: soketi VPN dışına alır (VpnService.protect). */
         fun open(p: Profile, protect: (Socket) -> Boolean): TunnelConnection {
