@@ -9,7 +9,7 @@ import (
 	"runtime"
 )
 
-const version = "1.4.0"
+const version = "1.4.1"
 
 const usage = `Geçit %s — kişisel VPN ve cihaz ağı / personal VPN and device mesh
 
