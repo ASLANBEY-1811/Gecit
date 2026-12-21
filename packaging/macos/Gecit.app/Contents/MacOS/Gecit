@@ -1,0 +1,22 @@
+#!/bin/sh
+# Geçit başlatıcı: VPN arayüzü (utun) için yönetici izni ister, sonra arayüzü açar.
+DIR="$(cd "$(dirname "$0")" && pwd)"
+BIN="$DIR/gecit-bin"
+HOMEDIR="$HOME/Library/Application Support/Gecit"
+URL="http://127.0.0.1:7777"
+mkdir -p "$HOMEDIR"
+openui() { KEY=$(cat "$HOMEDIR/ui.key" 2>/dev/null); open "$URL/?key=$KEY"; }
+# Zaten çalışıyorsa yalnızca arayüzü aç
+if curl -s -o /dev/null --max-time 1 "$URL/"; then openui; exit 0; fi
+CMD="GECIT_HOME='$HOMEDIR' SUDO_UID=$(id -u) SUDO_GID=$(id -g) SUDO_USER='$USER' '$BIN' app -no-browser > /dev/null 2>&1 &"
+if [ "$(defaults read -g AppleLanguages 2>/dev/null | grep -c '"tr')" -gt 0 ]; then
+  P="Geçit, VPN bağlantısı kurmak için yönetici izni istiyor."
+else
+  P="Geçit needs administrator permission to set up the VPN connection."
+fi
+osascript -e "do shell script \"$CMD\" with prompt \"$P\" with administrator privileges" || exit 1
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  curl -s -o /dev/null --max-time 1 "$URL/" && break
+  sleep 0.5
+done
+openui

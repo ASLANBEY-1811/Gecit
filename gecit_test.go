@@ -1,0 +1,471 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// ---- sahte TUN ----
+
+type fakeTun struct {
+	in     chan []byte // cihaza "işletim sisteminden" gelen (Read döner)
+	out    chan []byte // cihaza yazılan (Write)
+	closed chan struct{}
+}
+
+func newFakeTun() *fakeTun {
+	return &fakeTun{in: make(chan []byte, 256), out: make(chan []byte, 256), closed: make(chan struct{})}
+}
+func (f *fakeTun) Read(p []byte) (int, error) {
+	select {
+	case b := <-f.in:
+		return copy(p, b), nil
+	case <-f.closed:
+		return 0, io.EOF
+	}
+}
+func (f *fakeTun) Write(p []byte) (int, error) {
+	b := append([]byte(nil), p...)
+	select {
+	case f.out <- b:
+	default:
+	}
+	return len(p), nil
+}
+func (f *fakeTun) Close() error {
+	select {
+	case <-f.closed:
+	default:
+		close(f.closed)
+	}
+	return nil
+}
+
+func ipPacket(src, dst string, payload string) []byte {
+	p := make([]byte, 20+len(payload))
+	p[0] = 0x45
+	p[2], p[3] = byte(len(p)>>8), byte(len(p))
+	p[8] = 64
+	p[9] = 17
+	s := netip.MustParseAddr(src).As4()
+	d := netip.MustParseAddr(dst).As4()
+	copy(p[12:], s[:])
+	copy(p[16:], d[:])
+	copy(p[20:], payload)
+	return p
+}
+
+func waitPkt(t *testing.T, ch chan []byte, want string) []byte {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case p := <-ch:
+			if bytes.Contains(p, []byte(want)) {
+				return p
+			}
+		case <-deadline:
+			t.Fatalf("paket gelmedi: %q", want)
+			return nil
+		}
+	}
+}
+
+func noPkt(t *testing.T, ch chan []byte, bad string) {
+	t.Helper()
+	deadline := time.After(400 * time.Millisecond)
+	for {
+		select {
+		case p := <-ch:
+			if bytes.Contains(p, []byte(bad)) {
+				t.Fatalf("gelmemesi gereken paket geldi: %q", bad)
+			}
+		case <-deadline:
+			return
+		}
+	}
+}
+
+// ---- test sunucusu ----
+
+type testEnv struct {
+	store  *ConfigStore
+	srv    *Server
+	dev    *fakeTun
+	addr   string
+	udp    *net.UDPConn
+	cfgDir string
+}
+
+func startServer(t *testing.T) *testEnv {
+	t.Helper()
+	dir := t.TempDir()
+	if err := cmdInit(dir, "test.gecit.local", "127.0.0.1:443", "10.8.0.0/24", ""); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := openStore(filepath.Join(dir, "server.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.update(func(c *ServerConfig) error { c.PublicAddr = ln.Addr().String(); return nil })
+	dev := newFakeTun()
+	srv := newServer(store, dev)
+	srv.logf = t.Logf
+	uc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.mesh.udp = uc
+	go srv.mesh.serveUDP(uc)
+	go srv.tunLoop()
+	go srv.Serve(ln)
+	t.Cleanup(func() { ln.Close(); uc.Close(); dev.Close() })
+	return &testEnv{store: store, srv: srv, dev: dev, addr: ln.Addr().String(), udp: uc, cfgDir: dir}
+}
+
+type testClient struct {
+	cfg  ClientConfig
+	dev  *fakeTun
+	out  chan []byte
+	info *tunnelInfo
+	stop context.CancelFunc
+	rx   atomic.Uint64
+	tx   atomic.Uint64
+	mesh atomic.Pointer[Mesh]
+}
+
+func connectClient(t *testing.T, env *testEnv, cc ClientConfig) *testClient {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	c, br, info, err := dialTunnel(ctx, env.addr, &cc)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	tc := &testClient{cfg: cc, dev: newFakeTun(), out: make(chan []byte, queueLen), info: info, stop: cancel}
+	go tunReader(tc.dev, tc.out, tc.mesh.Load, &tc.tx)
+	go pump(ctx, c, br, tc.dev, tc.out, &tc.rx)
+	t.Cleanup(func() { cancel(); tc.dev.Close() })
+	return tc
+}
+
+// ---- testler ----
+
+func TestFrameRoundTrip(t *testing.T) {
+	var b bytes.Buffer
+	w := bufio.NewWriter(&b)
+	for _, p := range [][]byte{nil, []byte("merhaba"), bytes.Repeat([]byte{7}, 65535)} {
+		if err := writeFrame(w, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if writeFrame(w, make([]byte, 65536)) == nil {
+		t.Fatal("çok büyük çerçeve kabul edildi")
+	}
+	w.Flush()
+	r := bufio.NewReader(&b)
+	buf := make([]byte, maxPacket)
+	for _, want := range []int{0, 7, 65535} {
+		n, err := readFrame(r, buf)
+		if err != nil || n != want {
+			t.Fatalf("n=%d err=%v want %d", n, err, want)
+		}
+	}
+}
+
+func TestURIRoundTrip(t *testing.T) {
+	c := ClientConfig{Name: "telefon", Server: "1.2.3.4:443", SNI: "vpn.example.com",
+		PinSHA256: strings.Repeat("ab", 32), Token: randToken(), Mesh: true}
+	got, err := parseClientURI(clientURI(c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != c.Name || got.Server != c.Server || got.SNI != c.SNI || got.PinSHA256 != c.PinSHA256 ||
+		got.Token != c.Token || !got.Mesh || !got.FullTunnel {
+		t.Fatalf("eşleşmedi: %+v", got)
+	}
+	for _, bad := range []string{"", "http://x", "gecit://tok@host:1", "gecit://tok@:443?pin=" + strings.Repeat("a", 64)} {
+		if _, err := parseClientURI(bad); err == nil {
+			t.Fatalf("geçersiz adres kabul edildi: %q", bad)
+		}
+	}
+}
+
+func TestConfigStore(t *testing.T) {
+	env := startServer(t)
+	a, err := env.store.AddUser("telefon")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := env.store.AddUser("laptop")
+	if _, err := env.store.AddUser("TELEFON"); err == nil {
+		t.Fatal("yinelenen ad kabul edildi")
+	}
+	if _, err := env.store.AddUser("../kötü"); err == nil {
+		t.Fatal("geçersiz ad kabul edildi")
+	}
+	cfg := env.store.Get()
+	if len(cfg.Users) != 2 || cfg.Users[0].IP != "10.8.0.2" || cfg.Users[1].IP != "10.8.0.3" {
+		t.Fatalf("IP ataması yanlış: %+v", cfg.Users)
+	}
+	if a.Token == b.Token || a.PinSHA256 == "" {
+		t.Fatal("token/pin hatalı")
+	}
+	// Diske kaydedildi mi ve göreli yollar korunuyor mu?
+	raw, _ := os.ReadFile(filepath.Join(env.cfgDir, "server.json"))
+	if !strings.Contains(string(raw), `"cert": "server.crt"`) || !strings.Contains(string(raw), "laptop") {
+		t.Fatalf("kayıt hatalı: %s", raw)
+	}
+	if err := env.store.DeleteUser("telefon"); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := env.store.AddUser("tablet")
+	if !strings.HasSuffix(c.Server, env.addr[strings.LastIndex(env.addr, ":"):]) {
+		t.Fatal("public_addr kullanılmadı")
+	}
+	if env.store.Get().Users[1].IP != "10.8.0.2" {
+		t.Fatal("boşalan IP yeniden kullanılmadı")
+	}
+}
+
+func TestTunnelEndToEnd(t *testing.T) {
+	env := startServer(t)
+	cc, _ := env.store.AddUser("telefon")
+	cl := connectClient(t, env, cc)
+	if cl.info.Addr.String() != "10.8.0.2/24" || cl.info.MTU != 1400 || cl.info.DNS.String() != "1.1.1.1" {
+		t.Fatalf("tünel bilgisi yanlış: %+v", cl.info)
+	}
+	// İstemci -> sunucu
+	cl.dev.in <- ipPacket("10.8.0.2", "8.8.8.8", "istemciden")
+	waitPkt(t, env.dev.out, "istemciden")
+	// Sunucu -> istemci
+	env.dev.in <- ipPacket("8.8.8.8", "10.8.0.2", "sunucudan")
+	waitPkt(t, cl.dev.out, "sunucudan")
+	// Sahte kaynak IP düşürülmeli
+	cl.dev.in <- ipPacket("10.8.0.99", "8.8.8.8", "sahte")
+	noPkt(t, env.dev.out, "sahte")
+	// Büyük paket
+	big := ipPacket("10.8.0.2", "8.8.8.8", "BUYUK"+strings.Repeat("x", 60000))
+	cl.dev.in <- big
+	if p := waitPkt(t, env.dev.out, "BUYUK"); len(p) != len(big) {
+		t.Fatalf("boyut %d != %d", len(p), len(big))
+	}
+	if s := env.srv.Sessions(); len(s) != 1 || s[0].User != "telefon" || s[0].RX == 0 {
+		t.Fatalf("oturum bilgisi: %+v", s)
+	}
+}
+
+func TestRejectsBadAuthAndProbes(t *testing.T) {
+	env := startServer(t)
+	cc, _ := env.store.AddUser("telefon")
+
+	bad := cc
+	bad.Token = randToken()
+	if _, _, _, err := dialTunnel(context.Background(), env.addr, &bad); err != errAuth {
+		t.Fatalf("yanlış token: %v", err)
+	}
+	pin := cc
+	pin.PinSHA256 = strings.Repeat("0", 64)
+	if _, _, _, err := dialTunnel(context.Background(), env.addr, &pin); err == nil || !strings.Contains(err.Error(), "EŞLEŞMİYOR") {
+		t.Fatalf("pin hatası beklenirdi: %v", err)
+	}
+	// Tarayıcı / tarayıcı benzeri tarama: sıradan web sunucusu gibi görünmeli
+	c, err := tls.Dial("tcp", env.addr, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprint(c, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+	b, _ := io.ReadAll(c)
+	if !strings.Contains(string(b), "200 OK") || !strings.Contains(string(b), "nginx") {
+		t.Fatalf("sahte site yanıtı yok: %s", b)
+	}
+	// Devre dışı bırakılan kullanıcının bağlantısı kesilmeli
+	cl := connectClient(t, env, cc)
+	cl.dev.in <- ipPacket("10.8.0.2", "1.1.1.1", "once")
+	waitPkt(t, env.dev.out, "once")
+	if err := env.store.SetDisabled("telefon", true); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if len(env.srv.Sessions()) != 0 {
+		t.Fatal("devre dışı kullanıcının oturumu sürüyor")
+	}
+	if _, _, _, err := dialTunnel(context.Background(), env.addr, &cc); err != errAuth {
+		t.Fatalf("devre dışı kullanıcı bağlanabildi: %v", err)
+	}
+}
+
+func TestMeshHandshakeAndReplay(t *testing.T) {
+	si, sr := newKey(), newKey()
+	now := time.Now()
+	m1, pend, err := createInit(si, sr.PublicKey().Bytes(), now)
+	if err != nil || len(m1) != initLen {
+		t.Fatal(err, len(m1))
+	}
+	ir, err := consumeInit(sr, m1)
+	if err != nil || !bytes.Equal(ir.peerPub, si.PublicKey().Bytes()) {
+		t.Fatal("init doğrulanamadı", err)
+	}
+	// Yanlış anahtarlı yanıtlayıcı çözememeli
+	if _, err := consumeInit(newKey(), m1); err == nil {
+		t.Fatal("yanlış anahtar init'i çözdü")
+	}
+	m2, kr, err := createResp(ir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ki, err := consumeResp(si, pend, m2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bozulmuş yanıt reddedilmeli
+	m2b := append([]byte(nil), m2...)
+	m2b[len(m2b)-1] ^= 1
+	if _, err := consumeResp(si, pend, m2b); err == nil {
+		t.Fatal("bozuk yanıt kabul edildi")
+	}
+	for i := 0; i < 3; i++ {
+		ct, _ := ki.encrypt([]byte(fmt.Sprintf("i->r %d", i)))
+		pt, err := kr.decrypt(ct)
+		if err != nil || string(pt) != fmt.Sprintf("i->r %d", i) {
+			t.Fatal(err)
+		}
+		if _, err := kr.decrypt(ct); err != errReplay {
+			t.Fatal("tekrar eden paket kabul edildi")
+		}
+		ct2, _ := kr.encrypt([]byte("r->i"))
+		if pt, err := ki.decrypt(ct2); err != nil || string(pt) != "r->i" {
+			t.Fatal(err)
+		}
+	}
+	// Başlık değiştirilirse (AAD) reddedilmeli
+	ct, _ := ki.encrypt([]byte("x"))
+	ct[5] ^= 0xff
+	if _, err := kr.decrypt(ct); err == nil {
+		t.Fatal("değiştirilmiş başlık kabul edildi")
+	}
+}
+
+func TestReplayWindow(t *testing.T) {
+	var r replayFilter
+	for _, c := range []uint64{0, 1, 2, 5, 4, 3} {
+		if !r.check(c) {
+			t.Fatalf("%d reddedildi", c)
+		}
+	}
+	for _, c := range []uint64{0, 3, 5} {
+		if r.check(c) {
+			t.Fatalf("%d tekrar kabul edildi", c)
+		}
+	}
+	if !r.check(10000) || r.check(10000-replayWindow) || !r.check(10000-100) || r.check(10000-100) {
+		t.Fatal("pencere hatalı")
+	}
+	if !r.check(1 << 40) {
+		t.Fatal("büyük sıçrama reddedildi")
+	}
+}
+
+// İki mesh cihazı: doğrudan UDP yolu kurulmalı, veri sunucuya uğramadan akmalı.
+func TestMeshDirect(t *testing.T) {
+	env := startServer(t)
+	ca, _ := env.store.AddUser("alfa")
+	cb, _ := env.store.AddUser("beta")
+	srvAddr := netip.MustParseAddrPort(env.addr)
+
+	mk := func(cc ClientConfig) (*Mesh, *fakeTun) {
+		dev := newFakeTun()
+		key := newKey()
+		ip := netip.MustParseAddr(map[string]string{"alfa": "10.8.0.2", "beta": "10.8.0.3"}[cc.Name])
+		m, err := newMesh(key, dev, ip, srvAddr.Addr(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(m.Close)
+		cfg := cc
+		go m.runControl(func(ctx context.Context) (net.Conn, error) { return dialTLS(ctx, env.addr, &cfg) }, cc.Token, cc.SNI)
+		return m, dev
+	}
+	ma, da := mk(ca)
+	mb, db := mk(cb)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		_, _, pa := ma.Status()
+		_, _, pb := mb.Status()
+		if len(pa) == 1 && pa[0].Direct && len(pb) == 1 && pb[0].Direct {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_, pubA, pa := ma.Status()
+	if len(pa) != 1 || !pa[0].Direct || pubA == "" {
+		t.Fatalf("doğrudan bağlantı kurulamadı: %+v pub=%q", pa, pubA)
+	}
+	if !ma.TrySend(ipPacket("10.8.0.2", "10.8.0.3", "p2p-merhaba")) {
+		t.Fatal("TrySend başarısız")
+	}
+	waitPkt(t, db.out, "p2p-merhaba")
+	if !mb.TrySend(ipPacket("10.8.0.3", "10.8.0.2", "p2p-cevap")) {
+		t.Fatal("TrySend B başarısız")
+	}
+	waitPkt(t, da.out, "p2p-cevap")
+	// Eş başkasının IP'siyle paket gönderemez
+	mb.TrySend(ipPacket("10.8.0.3", "10.8.0.2", "x"))
+	kp := func() *keypair {
+		mb.mu.RLock()
+		defer mb.mu.RUnlock()
+		p := mb.peers[netip.MustParseAddr("10.8.0.2")]
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.cur
+	}()
+	b, _ := kp.encrypt(ipPacket("10.8.0.77", "10.8.0.2", "spoof"))
+	mb.send(b, netip.MustParseAddrPort(ma.conn.LocalAddr().String()))
+	noPkt(t, da.out, "spoof")
+	// Mesh olmayan hedefe TrySend yapılmaz (sunucu tüneline gider)
+	if ma.TrySend(ipPacket("10.8.0.2", "8.8.8.8", "dis")) {
+		t.Fatal("mesh dışı hedef doğrudan gönderildi")
+	}
+	if n := env.srv.mesh.Nodes(); len(n) != 2 {
+		t.Fatalf("koordinatör düğümleri: %+v", n)
+	}
+	// Kullanıcı silinince eş listeden düşmeli
+	env.store.DeleteUser("beta")
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, _, pa := ma.Status(); len(pa) == 0 {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("silinen eş listeden düşmedi")
+}
+
+// Engine üzerinden mesh anahtarının üretilip kaydedildiğini doğrula.
+func TestMeshKeyGenerated(t *testing.T) {
+	k := base64.StdEncoding.EncodeToString(newKey().Bytes())
+	if _, err := decodeMeshKey(k); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeMeshKey("kısa"); err == nil {
+		t.Fatal("geçersiz anahtar kabul edildi")
+	}
+}

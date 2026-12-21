@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Geçit</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="/"><img src="/icon.svg" alt="" width="32" height="32"><span>Geçit</span></a>
+  <nav class="tabs" id="tabs" role="tablist"></nav>
+  <button class="lang" id="lang" type="button" aria-label="Language">EN</button>
+  <button class="lang" id="quit" type="button" hidden data-i18n="quit">Çık</button>
+</header>
+
+<main id="client" hidden>
+  <section class="view" data-view="home">
+    <div class="gate-wrap">
+      <button class="gate" id="gate" type="button" aria-describedby="state-line">
+        <svg viewBox="0 0 200 220" aria-hidden="true">
+          <path class="gate-track" d="M30 210V95a70 70 0 0 1 140 0v115"/>
+          <path class="gate-fill" d="M30 210V95a70 70 0 0 1 140 0v115"/>
+        </svg>
+        <span class="gate-label" id="gate-label"></span>
+      </button>
+      <p class="state-line" id="state-line" aria-live="polite"></p>
+      <p class="err" id="err" hidden></p>
+      <label class="profile-pick">
+        <span data-i18n="profile">Profil</span>
+        <select id="profile-select"></select>
+      </label>
+    </div>
+    <div class="facts">
+      <dl class="stats">
+        <div><dt data-i18n="ip">Tünel IP</dt><dd id="s-ip">—</dd></div>
+        <div><dt data-i18n="duration">Süre</dt><dd id="s-dur">—</dd></div>
+        <div><dt data-i18n="down">İndirilen</dt><dd id="s-rx">—</dd></div>
+        <div><dt data-i18n="up">Gönderilen</dt><dd id="s-tx">—</dd></div>
+      </dl>
+      <div class="mode-note" id="mode-note"></div>
+    </div>
+  </section>
+
+  <section class="view" data-view="devices" hidden>
+    <h2 data-i18n="devices">Cihazlar</h2>
+    <p class="lede" data-i18n="devices_lede">Aynı sunucuya bağlı cihazlarınız. Doğrudan bağlantı kurulabilenler birbirine sunucuya uğramadan ulaşır.</p>
+    <p class="mesh-self" id="mesh-self"></p>
+    <ul class="peers" id="peers"></ul>
+  </section>
+
+  <section class="view" data-view="profiles" hidden>
+    <h2 data-i18n="profiles">Profiller</h2>
+    <form class="import" id="import-form">
+      <label for="import-uri" data-i18n="import_label">Sunucu yöneticisinden aldığınız bağlantı adresini yapıştırın</label>
+      <div class="row">
+        <input id="import-uri" placeholder="gecit://…" autocomplete="off" spellcheck="false" required>
+        <button class="btn primary" type="submit" data-i18n="add">Ekle</button>
+      </div>
+    </form>
+    <ul class="profiles" id="profiles"></ul>
+    <label class="switch-row">
+      <input type="checkbox" id="autoconnect">
+      <span data-i18n="autoconnect">Uygulama açılınca son profile bağlan</span>
+    </label>
+  </section>
+
+  <section class="view" data-view="logs" hidden>
+    <h2 data-i18n="logs">Kayıtlar</h2>
+    <pre class="logs" id="logs"></pre>
+  </section>
+</main>
+
+<main id="server" hidden>
+  <section class="view" data-view="overview">
+    <dl class="stats wide" id="srv-stats"></dl>
+    <div class="section-head">
+      <h2 data-i18n="users">Kullanıcılar</h2>
+      <form class="add-user" id="add-user">
+        <input id="new-user" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,31}" maxlength="32" autocomplete="off" required data-i18n-ph="new_user_ph">
+        <button class="btn primary" type="submit" data-i18n="add_user">Kullanıcı ekle</button>
+      </form>
+    </div>
+    <div class="share" id="share" hidden>
+      <p id="share-text"></p>
+      <div class="row">
+        <input id="share-uri" readonly>
+        <button class="btn" type="button" id="copy-uri" data-i18n="copy">Kopyala</button>
+        <button class="btn ghost" type="button" id="close-share" data-i18n="close">Kapat</button>
+      </div>
+      <p class="hint" data-i18n="share_hint">Bu adres yalnızca bir kez gösterilir. Kaybolursa "Yeni anahtar" ile yenisini oluşturun.</p>
+    </div>
+    <div class="table-wrap">
+      <table class="users">
+        <thead><tr>
+          <th data-i18n="name">Ad</th><th data-i18n="ip">Tünel IP</th><th data-i18n="state">Durum</th>
+          <th data-i18n="traffic">Trafik</th><th><span class="sr" data-i18n="actions">İşlemler</span></th>
+        </tr></thead>
+        <tbody id="users"></tbody>
+      </table>
+    </div>
+  </section>
+  <section class="view" data-view="mesh" hidden>
+    <h2 data-i18n="mesh_nodes">Mesh cihazları</h2>
+    <p class="lede" data-i18n="mesh_lede">Mesh'e katılmış cihazlar ve dışarıdan görünen adresleri. Cihazlar bu adresleri kullanarak birbirine doğrudan bağlanmayı dener.</p>
+    <ul class="peers" id="nodes"></ul>
+  </section>
+  <section class="view" data-view="logs" hidden>
+    <h2 data-i18n="logs">Kayıtlar</h2>
+    <pre class="logs" id="srv-logs"></pre>
+  </section>
+</main>
+
+<dialog id="confirm">
+  <form method="dialog">
+    <p id="confirm-text"></p>
+    <div class="row end">
+      <button class="btn ghost" value="no" data-i18n="cancel">Vazgeç</button>
+      <button class="btn danger" value="yes" id="confirm-yes"></button>
+    </div>
+  </form>
+</dialog>
+<div class="toast" id="toast" role="status" hidden></div>
+<script src="/i18n.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

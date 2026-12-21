@@ -1,0 +1,10 @@
+/dist/
+/gecit
+/gecit.exe
+*.syso
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+*.keystore
+*.jks

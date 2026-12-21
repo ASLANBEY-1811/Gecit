@@ -1,0 +1,22 @@
+[Unit]
+Description=Geçit VPN sunucusu / server
+Documentation=https://github.com/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gecit server -config /etc/gecit/server.json
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+# Sertleştirme / hardening (TUN, iptables ve ip_forward için root gerekir)
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=full
+ReadWritePaths=/etc/gecit
+
+[Install]
+WantedBy=multi-user.target

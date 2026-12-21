@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connect">Bağlan</string>
+    <string name="disconnect">Bağlantıyı kes</string>
+    <string name="connecting">Bağlanıyor</string>
+    <string name="st_disconnected">Bağlı değil</string>
+    <string name="st_connecting">Sunucuya bağlanılıyor…</string>
+    <string name="st_connected">Güvenli tünel açık</string>
+    <string name="st_error">Bağlantı kurulamadı</string>
+    <string name="paste_label">Sunucu yöneticisinden aldığınız bağlantı adresini yapıştırın</string>
+    <string name="save">Profili kaydet</string>
+    <string name="saved">Profil kaydedildi</string>
+    <string name="bad_link">Bu geçerli bir Geçit bağlantısı değil.</string>
+    <string name="no_profile">Başlamak için aşağıya bağlantı adresinizi ekleyin.</string>
+    <string name="full_tunnel">Tüm trafik VPN\'den</string>
+    <string name="ip">Tünel IP</string>
+    <string name="down">İndirilen</string>
+    <string name="up">Gönderilen</string>
+    <string name="notif_channel">VPN durumu</string>
+    <string name="notif_text">%1$s sunucusuna bağlı</string>
+    <string name="auth_failed">Sunucu bu cihazı reddetti. Yöneticinizden yeni bağlantı adresi isteyin.</string>
+    <string name="pin_failed">Sunucu sertifikası eşleşmiyor. Bağlantı dinleniyor olabilir.</string>
+    <string name="profile_label">Profil: %1$s</string>
+    <string name="change">Bağlantıyı değiştir</string>
+</resources>

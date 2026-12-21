@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Geçit</string>
+    <string name="connect">Connect</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="connecting">Connecting</string>
+    <string name="st_disconnected">Not connected</string>
+    <string name="st_connecting">Reaching your server…</string>
+    <string name="st_connected">Secure tunnel is open</string>
+    <string name="st_error">Couldn\'t connect</string>
+    <string name="paste_hint">gecit://…</string>
+    <string name="paste_label">Paste the connection link you got from your server admin</string>
+    <string name="save">Save profile</string>
+    <string name="saved">Profile saved</string>
+    <string name="bad_link">This isn\'t a valid Geçit link.</string>
+    <string name="no_profile">Add your connection link below to get started.</string>
+    <string name="full_tunnel">All traffic through VPN</string>
+    <string name="ip">Tunnel IP</string>
+    <string name="down">Downloaded</string>
+    <string name="up">Uploaded</string>
+    <string name="notif_channel">VPN status</string>
+    <string name="notif_text">Connected to %1$s</string>
+    <string name="auth_failed">The server rejected this device. Ask your admin for a new link.</string>
+    <string name="pin_failed">Server certificate doesn\'t match. Someone may be intercepting the connection.</string>
+    <string name="profile_label">Profile: %1$s</string>
+    <string name="change">Change link</string>
+</resources>

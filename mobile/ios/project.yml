@@ -1,0 +1,53 @@
+# XcodeGen proje tanımı: `xcodegen generate` ile Gecit.xcodeproj üretilir.
+name: Gecit
+options:
+  bundleIdPrefix: app.gecit
+  deploymentTarget:
+    iOS: "15.0"
+  developmentLanguage: tr
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  Gecit:
+    type: application
+    platform: iOS
+    sources: [GecitApp, Shared]
+    entitlements:
+      path: GecitApp/GecitApp.entitlements
+    info:
+      path: GecitApp/Info.plist
+      properties:
+        CFBundleDisplayName: Geçit
+        CFBundleDevelopmentRegion: tr
+        CFBundleLocalizations: [tr, en]
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        CFBundleURLTypes:
+          - CFBundleURLName: Geçit
+            CFBundleURLSchemes: [gecit]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.gecit.ios
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - target: GecitTunnel
+  GecitTunnel:
+    type: app-extension
+    platform: iOS
+    sources: [GecitTunnel, Shared]
+    entitlements:
+      path: GecitTunnel/GecitTunnel.entitlements
+    info:
+      path: GecitTunnel/Info.plist
+      properties:
+        CFBundleDisplayName: Geçit Tunnel
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.gecit.ios.tunnel

@@ -1,0 +1,14 @@
+"connect" = "Connect";
+"disconnect" = "Disconnect";
+"connecting" = "Connecting";
+"st_disconnected" = "Not connected";
+"st_connecting" = "Reaching your server…";
+"st_connected" = "Secure tunnel is open";
+"no_profile" = "Add your connection link below to get started.";
+"paste_label" = "Paste the connection link you got from your server admin";
+"save" = "Save profile";
+"saved" = "Profile saved";
+"bad_link" = "This isn't a valid Geçit link.";
+"full_tunnel" = "All traffic through VPN";
+"profile_label" = "Profile: %@";
+"change" = "Change link";

@@ -1,0 +1,14 @@
+"connect" = "Bağlan";
+"disconnect" = "Bağlantıyı kes";
+"connecting" = "Bağlanıyor";
+"st_disconnected" = "Bağlı değil";
+"st_connecting" = "Sunucuya bağlanılıyor…";
+"st_connected" = "Güvenli tünel açık";
+"no_profile" = "Başlamak için aşağıya bağlantı adresinizi ekleyin.";
+"paste_label" = "Sunucu yöneticisinden aldığınız bağlantı adresini yapıştırın";
+"save" = "Profili kaydet";
+"saved" = "Profil kaydedildi";
+"bad_link" = "Bu geçerli bir Geçit bağlantısı değil.";
+"full_tunnel" = "Tüm trafik VPN'den";
+"profile_label" = "Profil: %@";
+"change" = "Bağlantıyı değiştir";

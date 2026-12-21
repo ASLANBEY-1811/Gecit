@@ -1,0 +1,182 @@
+name: Derle / Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GO_VERSION: "1.24"
+  WINTUN_VERSION: "0.14.1"
+  WINTUN_SHA256: "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+
+jobs:
+  linux:
+    name: Linux (test + sunucu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "${{ env.GO_VERSION }}" }
+      - name: Birim testleri / unit tests
+        run: go vet ./... && go test -race -count=1 ./...
+      - name: Uçtan uca ağ testi / end-to-end network test
+        run: |
+          go build -o gecit . && go build -o /tmp/nettool ./e2e/nettool
+          sudo ./e2e/run.sh
+      - name: Paketle / package
+        run: |
+          V=$(grep 'const version' main.go | cut -d'"' -f2)
+          mkdir -p dist
+          for A in amd64 arm64 arm; do
+            N=gecit-$V-linux-$A; mkdir -p $N
+            CGO_ENABLED=0 GOOS=linux GOARCH=$A go build -trimpath -ldflags "-s -w" -o $N/gecit .
+            cp README.md packaging/linux/* $N/
+            tar czf dist/$N.tar.gz $N
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: dist/* }
+
+  windows:
+    name: Windows (.exe kurulum)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "${{ env.GO_VERSION }}" }
+      - name: Wintun sürücüsü / driver
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://www.wintun.net/builds/wintun-$env:WINTUN_VERSION.zip" -OutFile wintun.zip
+          $h = (Get-FileHash wintun.zip -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne $env:WINTUN_SHA256) { throw "wintun.zip SHA256 uyuşmuyor: $h" }
+          Expand-Archive wintun.zip -DestinationPath wintun
+      - name: Simge ve yönetici bildirimi / icon + admin manifest
+        shell: pwsh
+        run: |
+          go install github.com/tc-hib/go-winres@latest
+          & "$(go env GOPATH)\bin\go-winres.exe" simply --icon assets/icon-256.png --manifest gui --admin `
+            --product-name "Geçit" --file-description "Geçit VPN" --original-filename gecit.exe `
+            --product-version 1.0.0 --file-version 1.0.0 --arch amd64,arm64
+      - name: Derle / build
+        shell: pwsh
+        run: |
+          $V = (Select-String -Path main.go -Pattern 'const version = "(.+)"').Matches[0].Groups[1].Value
+          "V=$V" | Out-File -FilePath $env:GITHUB_ENV -Append
+          New-Item -ItemType Directory -Force dist | Out-Null
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          foreach ($a in @(@{go="amd64"; inno="x64"}, @{go="arm64"; inno="arm64"})) {
+            $b = "packaging\windows\build"
+            Remove-Item -Recurse -Force $b -ErrorAction SilentlyContinue; New-Item -ItemType Directory $b | Out-Null
+            $env:GOOS="windows"; $env:GOARCH=$a.go; $env:CGO_ENABLED="0"
+            go build -trimpath -ldflags "-s -w -H windowsgui" -o "$b\gecit.exe" .
+            if ($LASTEXITCODE -ne 0) { throw "go build" }
+            Copy-Item "wintun\wintun\bin\$($a.go)\wintun.dll" $b
+            Copy-Item README.md $b
+            & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$V" "/DArch=$($a.inno)" packaging\windows\gecit.iss
+            if ($LASTEXITCODE -ne 0) { throw "ISCC" }
+            Compress-Archive -Path "$b\*" -DestinationPath "dist\gecit-$V-windows-$($a.go)-tasinabilir-portable.zip"
+          }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist/* }
+
+  macos:
+    name: macOS (.app / .dmg) + iOS
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "${{ env.GO_VERSION }}" }
+      - name: Gecit.app
+        run: |
+          V=$(grep 'const version' main.go | cut -d'"' -f2)
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o gecit-arm64 .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o gecit-amd64 .
+          lipo -create -output gecit-universal gecit-arm64 gecit-amd64
+          APP=build/Geçit.app
+          mkdir -p build && cp -R packaging/macos/Gecit.app "$APP"
+          cp gecit-universal "$APP/Contents/MacOS/gecit-bin"
+          chmod +x "$APP/Contents/MacOS/Gecit" "$APP/Contents/MacOS/gecit-bin"
+          sed -i '' "s/1.0.0/$V/g" "$APP/Contents/Info.plist"
+          mkdir Gecit.iconset
+          for s in 16 32 128 256 512; do
+            sips -z $s $s assets/icon-mac-1024.png --out Gecit.iconset/icon_${s}x${s}.png >/dev/null
+            d=$((s*2)); sips -z $d $d assets/icon-mac-1024.png --out Gecit.iconset/icon_${s}x${s}@2x.png >/dev/null
+          done
+          iconutil -c icns Gecit.iconset -o "$APP/Contents/Resources/Gecit.icns"
+          codesign --force --deep --sign - "$APP"   # ad-hoc imza (Apple Silicon için gerekli)
+          ln -s /Applications build/Applications
+          hdiutil create -volname "Geçit" -srcfolder build -ov -format UDZO "dist/Gecit-$V-macOS.dmg"
+          mkdir cli && cp gecit-universal cli/gecit && cp README.md packaging/macos/Gecit.command cli/
+          (cd cli && zip -qr "../dist/gecit-$V-macos-komut-satiri-cli.zip" .)
+      - name: iOS derleme denetimi / compile check (imzasız / unsigned)
+        run: |
+          brew install xcodegen
+          cd mobile/ios && xcodegen generate
+          xcodebuild -project Gecit.xcodeproj -scheme Gecit -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build > xb.log 2>&1 \
+            || { grep -E "error:" xb.log | head -60; tail -30 xb.log; exit 1; }
+          tail -3 xb.log
+          V=$(grep 'const version' ../../main.go | cut -d'"' -f2)
+          mkdir -p Payload && cp -R build/Build/Products/Release-iphoneos/Gecit.app Payload/
+          zip -qr "../../dist/Gecit-$V-iOS-imzasiz-unsigned.ipa" Payload
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with: { name: macos-ios, path: dist/* }
+
+  android:
+    name: Android (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.11.1" }
+      - name: İmza anahtarı (isteğe bağlı) / signing key (optional)
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > $RUNNER_TEMP/gecit.jks
+            echo "GECIT_KEYSTORE=$RUNNER_TEMP/gecit.jks" >> $GITHUB_ENV
+          fi
+      - name: APK
+        env:
+          GECIT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          cd mobile/android && gradle --no-daemon assembleRelease
+          V=$(grep 'const version' ../../main.go | cut -d'"' -f2)
+          mkdir -p ../../dist && cp app/build/outputs/apk/release/app-release.apk ../../dist/Gecit-$V-android.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: dist/* }
+
+  release:
+    name: Sürüm yayınla / publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - run: cd dist && sha256sum * > SHA256SUMS && ls -la
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          body: |
+            ## Geçit ${{ github.ref_name }}
+
+            | Cihaz | Dosya |
+            |---|---|
+            | **Windows** | `Gecit-Setup-…-x64.exe` → çalıştırın, kurun, masaüstündeki Geçit simgesine tıklayın |
+            | **macOS** | `Gecit-…-macOS.dmg` → Geçit'i Uygulamalar'a sürükleyin. İlk açılışta sağ tık → **Aç** |
+            | **Android** | `Gecit-…-android.apk` → telefonda açın ("bilinmeyen kaynaklar" izni isteyebilir) |
+            | **iPhone** | `…-iOS-imzasiz-unsigned.ipa` yalnızca geliştiriciler içindir; kurulum için Apple Developer hesabıyla imzalanmalıdır |
+            | **Sunucu (Linux)** | `gecit-…-linux-amd64.tar.gz` → `sudo ./install-server.sh SUNUCU_IP` |

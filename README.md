@@ -1,0 +1,178 @@
+<p align="center"><img src="web/icon.svg" width="96" alt="Geçit"></p>
+
+<h1 align="center">Geçit</h1>
+<p align="center"><b>Senin özel geçidin. / Your private passage.</b><br>
+Kendi sunucunda çalışan VPN + Tailscale benzeri cihaz ağı (mesh).</p>
+
+[English below](#english)
+
+---
+
+## Geçit nedir?
+
+Geçit iki işi tek programda yapar:
+
+1. **VPN:** Telefonunun, bilgisayarının tüm internet trafiğini şifreleyip kendi sunucun üzerinden çıkarır.
+   Trafik 443 portunda sıradan HTTPS gibi görünür. Bu yüzden engellemelere karşı klasik VPN'lerden daha dayanıklıdır.
+2. **Mesh (Tailscale benzeri):** Cihazların (ev bilgisayarı, laptop, sunucu…) birbirini sabit `10.8.0.x`
+   adresleriyle görür. Mümkün olduğunda **doğrudan** (P2P, NAT delme ile) bağlanırlar. Olmazsa trafik
+   otomatik olarak sunucu üzerinden akar.
+
+| Özellik | |
+|---|---|
+| Şifreleme | TLS 1.3 (sunucu tüneli), X25519 + AES-256-GCM (mesh P2P) |
+| Sertifika doğrulama | SHA-256 parmak izi sabitleme (pinning): ortadaki adam saldırısına karşı |
+| Gizlenme | Doğru anahtarı olmayan herkes sıradan bir nginx sitesi görür |
+| Sızıntı koruması | DNS sunucu üzerinden, IPv6 engellenir, sunucu rotası ayrı tutulur |
+| Arayüz | Türkçe / İngilizce, açık / koyu tema, mobil uyumlu |
+| Platformlar | Sunucu: Linux · Masaüstü: Linux, Windows, macOS · Mobil: Android, iOS (kaynak kod) |
+| Bağımlılık | Yok. Tek dosya, yalnızca Go standart kütüphanesi |
+
+## Hızlı başlangıç
+
+### 1. Sunucu (Linux VPS, ör. Ubuntu)
+
+```sh
+# gecit-linux-amd64.tar.gz dosyasını sunucuya kopyalayıp açın, sonra:
+sudo ./install-server.sh vpn.alanadiniz.com     # alan adı yoksa sunucunun IP adresini yazın
+```
+
+Bulut sağlayıcınızın güvenlik duvarında **TCP 443** ve **UDP 443**'ü açın (UDP mesh içindir).
+
+Cihaz ekleyin:
+
+```sh
+sudo gecit adduser -name telefon
+sudo systemctl reload gecit
+```
+
+Ekranda `gecit://…` ile başlayan bir **bağlantı adresi** çıkar. Bunu cihaza gönderin.
+
+**Yönetim paneli** (kullanıcı ekle/sil, kim bağlı, trafik): kendi bilgisayarınızdan
+
+```sh
+ssh -L 7778:127.0.0.1:7778 kullanici@sunucu
+```
+
+sonra kurulumun sonunda gösterilen `http://127.0.0.1:7778/?key=…` adresini açın. Panel yalnızca sunucunun
+kendi içinden erişilebilir, internete açık değildir.
+
+### 2. Uygulamayı indirin
+
+Hazır dosyalar GitHub'daki **Releases** sayfasındadır (her sürümde otomatik derlenir):
+
+| Cihaz | Dosya | Kurulum |
+|---|---|---|
+| **Windows** | `Gecit-Setup-…-x64.exe` | Çalıştırın, kurun. Masaüstündeki **Geçit** simgesine tıklayın. |
+| **macOS** | `Gecit-…-macOS.dmg` | Açın, Geçit'i **Uygulamalar**'a sürükleyin. İlk açılışta sağ tık → **Aç**. |
+| **Android** | `Gecit-…-android.apk` | Telefonda açın, "bilinmeyen kaynaklardan yükleme" iznini verin. |
+| **iPhone** | `…-iOS-imzasiz-unsigned.ipa` | Apple Developer hesabıyla imzalanması gerekir ([mobile/README.md](mobile/README.md)). |
+| **Linux** | `gecit-…-linux-amd64.tar.gz` | `./gecit-app.sh` |
+
+Uygulama açılınca **Profiller** → bağlantı adresini yapıştırın → **Bağlantı** → kemere dokunun.
+Android'de `gecit://` bağlantısına dokunmak profili doğrudan ekler.
+
+Komut satırından: `sudo gecit import 'gecit://…'` ve `sudo gecit connect -profile telefon`.
+
+## Mesh nasıl çalışır?
+
+```
+   laptop (10.8.0.2) ◄──── doğrudan şifreli UDP ────► ev-pc (10.8.0.3)
+          │                                               │
+          └──── TLS ────► Geçit sunucusu ◄──── TLS ───────┘
+                     (koordinasyon + yedek yol)
+```
+
+1. Her cihaz kendi X25519 anahtarını üretir. Özel anahtar cihazdan hiç çıkmaz.
+2. Sunucu yalnızca açık anahtarları ve adresleri dağıtır. Cihazın dışarıdan görünen adresini imzalı
+   UDP ping'leriyle öğrenir (STUN benzeri).
+3. İki cihaz aynı anda birbirine UDP gönderir (NAT delme), Noise IK benzeri bir el sıkışmayla şifreli
+   oturum kurar. Anahtarlar 2 dakikada bir yenilenir, tekrar saldırılarına karşı kayan pencere vardır.
+4. Doğrudan bağlantı kurulamazsa (ör. iki taraf da sıkı NAT arkasında) trafik **otomatik olarak**
+   sunucu tüneli üzerinden gider. Uygulamadaki **Cihazlar** sekmesi hangisinin kullanıldığını gösterir.
+
+Yalnızca mesh istiyorsanız (internetiniz normal yolundan gitsin), profilde **Tüm trafik VPN'den**
+seçeneğini kapatın.
+
+Ev ağınıza erişmek için sunucuyu evdeki bir Linux makinesine kurun ve `server.json` içinde
+`"push_routes": ["192.168.1.0/24"]` ekleyin.
+
+## Yapılandırma (`/etc/gecit/server.json`)
+
+| Alan | Açıklama |
+|---|---|
+| `listen` | Dinlenecek TCP adresi (varsayılan `:443`) |
+| `public_addr` | İstemcilerin bağlanacağı adres; bağlantı adreslerine yazılır |
+| `sni` | Sertifikadaki ve TLS'teki ad |
+| `subnet` | VPN iç ağı (varsayılan `10.8.0.0/24`, sunucu `.1`) |
+| `dns` | İstemcilere verilen DNS (varsayılan `1.1.1.1`) |
+| `nat` | İstemcilerin internete sunucu üzerinden çıkması |
+| `mesh_udp` | Mesh UDP portu. Boş bırakılırsa mesh kapanır |
+| `push_routes` | İstemcilere eklenecek ek ağlar (ev ağı vb.) |
+| `admin_listen` | Yönetim paneli adresi (varsayılan `127.0.0.1:7778`, boşsa kapalı) |
+
+Değişiklikten sonra: `sudo systemctl reload gecit` (kullanıcılar) veya `restart` (diğer ayarlar).
+
+## Güvenlik notları
+
+- Sunucu tüneli tamamen TLS 1.3'e dayanır. Kendi şifreleme algoritmamız **yoktur**.
+- Mesh katmanı yalnızca standart ilkel öğeleri (X25519, HKDF-SHA256, AES-GCM) WireGuard/Noise'a benzer
+  biçimde birleştirir. Testlerle doğrulanmıştır, ancak **bağımsız bir güvenlik denetiminden geçmemiştir**.
+  Hayati risk taşıyan kullanımlardan önce denetim önerilir.
+- Token'lar sunucuda yalnızca SHA-256 özeti olarak saklanır. Bağlantı adresi kaybolursa panelden
+  **Yeni anahtar** ile eskisi geçersiz kılınır.
+- Yerel arayüz yalnızca `127.0.0.1`'de çalışır ve rastgele anahtar ister (CSRF ve DNS rebinding korumalı).
+
+## Bilinen sınırlamalar
+
+- Sunucu tüneli TCP üzerindedir. Çok kayıplı ağlarda UDP tabanlı VPN'lerden yavaş olabilir
+  (mesh P2P trafiği UDP'dir).
+- Go'nun TLS parmak izi tarayıcılardan farklıdır. Çok gelişmiş DPI bunu ayırt edebilir.
+- Mobil uygulamalarda mesh P2P yok (telefonlar diğer cihazlara sunucu üzerinden ulaşır).
+- Windows, macOS, Android ve iOS sürümleri GitHub'da otomatik derlenir. Linux sürümü her derlemede
+  gerçek ağ testlerinden geçer (`e2e/run.sh`). Diğer sistemlerde elle deneme henüz yapılmadı.
+
+## Geliştirme
+
+```sh
+go test -race ./...            # birim + entegrasyon testleri (sahte TUN, gerçek TLS, mesh P2P)
+sudo ./e2e/run.sh              # Linux ağ ad alanlarıyla uçtan uca test (TUN, NAT, rotalar, DNS, mesh)
+./build.sh                     # tüm platformlar için dist/
+```
+
+---
+
+<a name="english"></a>
+## English
+
+**Geçit** (Turkish for "passage") is a self-hosted VPN and Tailscale-style device mesh in a single
+dependency-free Go binary.
+
+- **VPN:** encrypts all traffic to your own server over TLS 1.3 on port 443, so it looks like ordinary
+  HTTPS. Certificate pinning stops man-in-the-middle attacks. Anyone without a valid key sees a plain nginx page.
+- **Mesh:** every device gets a stable `10.8.0.x` address. Devices connect **directly** (UDP hole punching,
+  Noise-IK-style handshake with X25519 + AES-256-GCM, 2-minute rekeying, replay protection). They fall back
+  to relaying through the server automatically.
+- **UI:** bilingual (Turkish/English) local web app with light and dark themes. Admin panel for users, sessions and mesh.
+
+### Quick start
+
+```sh
+sudo ./install-server.sh vpn.example.com     # on a Linux VPS; open TCP 443 + UDP 443
+sudo gecit adduser -name phone && sudo systemctl reload gecit
+```
+
+Send the printed `gecit://…` link to the device. On desktops, start `Gecit.cmd` (Windows, needs
+`wintun.dll` from wintun.net next to `gecit.exe`), `Gecit.command` (macOS) or `gecit-app.sh` (Linux).
+Then paste the link under **Profiles** and tap the arch on **Connection**.
+
+Admin panel: `ssh -L 7778:127.0.0.1:7778 you@server`, then open the `http://127.0.0.1:7778/?key=…` URL
+printed by the installer.
+
+### Security and limitations
+
+The server tunnel relies entirely on TLS 1.3, with no custom cryptography. The mesh layer composes standard primitives
+in a WireGuard/Noise-like design and is covered by tests, but it has **not been independently audited**.
+The tunnel runs over TCP. Go's TLS fingerprint differs from browsers'. Mobile apps have no direct P2P yet.
+Windows and macOS builds compile but haven't been run on those systems. The Linux build passes 22
+real-network end-to-end tests.

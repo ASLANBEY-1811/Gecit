@@ -1,0 +1,46 @@
+package app.gecit
+
+import android.content.Context
+import android.net.Uri
+
+/** gecit:// bağlantı adresinden okunan sunucu profili (masaüstü sürümle aynı biçim). */
+data class Profile(
+    val name: String,
+    val host: String,
+    val port: Int,
+    val sni: String,
+    val pin: String,
+    val token: String,
+    val fullTunnel: Boolean,
+) {
+    fun toUri(): String = Uri.Builder().scheme("gecit")
+        .encodedAuthority("$token@${if (host.contains(':')) "[$host]" else host}:$port")
+        .appendQueryParameter("sni", sni).appendQueryParameter("pin", pin)
+        .appendQueryParameter("full", if (fullTunnel) "1" else "0")
+        .fragment(name).build().toString()
+
+    companion object {
+        fun parse(s: String): Profile? = try {
+            val u = Uri.parse(s.trim())
+            val pin = u.getQueryParameter("pin")?.lowercase() ?: ""
+            val token = u.userInfo ?: ""
+            val host = u.host ?: ""
+            if (u.scheme != "gecit" || host.isEmpty() || u.port <= 0 || token.isEmpty() ||
+                pin.length != 64 || !pin.all { it in "0123456789abcdef" }) null
+            else Profile(
+                name = u.fragment ?: host, host = host, port = u.port,
+                sni = u.getQueryParameter("sni") ?: host, pin = pin, token = token,
+                fullTunnel = u.getQueryParameter("full") != "0",
+            )
+        } catch (e: Exception) { null }
+
+        private const val PREFS = "gecit"
+
+        fun load(ctx: Context): Profile? =
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("profile", null)?.let { parse(it) }
+
+        fun save(ctx: Context, p: Profile) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("profile", p.toUri()).apply()
+        }
+    }
+}

@@ -1,0 +1,130 @@
+#!/bin/bash
+# Geçit uçtan uca test: gerçek TUN, rotalar, NAT, mesh — Linux ağ ad alanlarıyla.
+#
+#  [istemci A] 192.168.100.2 ─┐
+#                             ├─ [sunucu] 192.168.100.1 | 198.51.100.1 ── [internet] 198.51.100.2 (HTTP)
+#  [istemci B] 192.168.100.3 ─┘   (köprü yok; A ve B ayrı veth)
+#
+# İnternet ad alanının 192.168.100.0/24'e rotası yok: istemciler internete
+# YALNIZCA tünel + NAT üzerinden çıkabilir.
+set -u
+BIN=${BIN:-./gecit}; NT=${NT:-/tmp/nettool}; W=$(mktemp -d)
+NS=/run/netns; mkdir -p $NS
+pass=0; fail=0
+ok(){ echo "  ✓ $1"; pass=$((pass+1)); }
+bad(){ echo "  ✗ $1"; fail=$((fail+1)); }
+nx(){ local n=$1; shift; nsenter --net=$NS/$n "$@"; }
+cleanup(){
+  kill $(jobs -p) 2>/dev/null; sleep 1
+  for n in srv cla clb net; do umount $NS/g$n 2>/dev/null; rm -f $NS/g$n; done
+  rm -rf $W
+}
+trap cleanup EXIT
+for n in srv cla clb net; do touch $NS/g$n; unshare --net=$NS/g$n true; nx g$n $NT up lo; done
+
+nx gsrv $NT veth sa ca $NS/gcla; nx gsrv $NT veth sb cb $NS/gclb; nx gsrv $NT veth si ni $NS/gnet
+nx gsrv $NT addr sa 192.168.100.1/25; nx gsrv $NT addr sb 192.168.100.129/25; nx gsrv $NT addr si 198.51.100.1/24
+for i in sa sb si; do nx gsrv $NT up $i; done
+nx gcla $NT addr ca 192.168.100.2/25;   nx gcla $NT up ca; nx gcla $NT route 0.0.0.0/0 192.168.100.1
+nx gclb $NT addr cb 192.168.100.130/25; nx gclb $NT up cb; nx gclb $NT route 0.0.0.0/0 192.168.100.129
+nx gnet $NT addr ni 198.51.100.2/24;    nx gnet $NT up ni
+# "internet": sunucunun dış adresine varsayılan rota (sunucunun kendi trafiği için)
+nx gsrv $NT route 0.0.0.0/0 198.51.100.2
+
+mkdir -p $W/www && echo "internet-merhaba" > $W/www/index.html
+(cd $W/www && exec nsenter --net=$NS/gnet python3 -m http.server 80 --bind 198.51.100.2 >/dev/null 2>&1) &
+# istemciler arası doğrudan UDP için A <-> B'ye sunucu üzerinden yönlendirme yerine NAT'sız erişim:
+# A ve B, sunucu ad alanı üzerinden 192.168.100.0/24 içinde birbirini görür (sunucu ileri yönlendirir).
+
+echo "== kurulum / setup"
+nx gsrv $BIN init -dir $W/srv -sni vpn.test -listen :443 -public 192.168.100.1:443 >/dev/null || bad init
+nx gsrv $BIN adduser -config $W/srv/server.json -name alfa >/dev/null
+nx gsrv $BIN adduser -config $W/srv/server.json -name beta >/dev/null
+sed -i 's/192.168.100.1:443/192.168.100.129:443/' $W/srv/beta.json
+nsenter --net=$NS/gsrv $BIN server -config $W/srv/server.json > $W/srv.log 2>&1 &
+sleep 1.5
+grep -q "listening" $W/srv.log && ok "sunucu başladı / server up" || { bad "sunucu"; cat $W/srv.log; exit 1; }
+
+echo "== tünel öncesi / before tunnel"
+nx gcla curl -s -m 3 http://198.51.100.2/ >/dev/null && bad "VPN'siz internete erişildi (test düzeneği hatalı)" || ok "VPN olmadan internet yok (beklenen)"
+
+echo "== tam tünel / full tunnel (alfa)"
+# DNS testini ana sistemi bozmadan yapmak için alfa kendi mount ad alanında, sahte resolv.conf ile çalışır
+printf 'nameserver 9.9.9.9\n' > $W/resolv.conf
+nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a.log 2>&1 &
+APID=$!
+for i in $(seq 1 30); do grep -q "connected ✓" $W/a.log && break; sleep 0.3; done
+grep -q "connected ✓" $W/a.log && ok "alfa bağlandı" || { bad "alfa bağlanamadı"; cat $W/a.log; }
+r=$(nx gcla curl -s -m 5 http://198.51.100.2/)
+[ "$r" = "internet-merhaba" ] && ok "tünel+NAT üzerinden internet (HTTP)" || bad "tünelden internet yok: '$r'"
+nx gcla $NT show | grep -q "gecit0" && ok "gecit0 arayüzü var" || bad "arayüz yok"
+nx gcla cat /proc/net/route | awk '$1=="gecit0" && $2=="00000000" && $8=="00000080"' | grep -q . && ok "0.0.0.0/1 rotası" || bad "0/1 rotası yok"
+nx gcla cat /proc/net/route | awk '$2=="0164A8C0" && $8=="FFFFFFFF"' | grep -q . && ok "sunucuya istisna rotası (bypass)" || bad "bypass yok"
+grep -q "nameserver 1.1.1.1" $W/resolv.conf && ok "DNS tünel DNS'ine ayarlandı" || bad "DNS ayarlanmadı: $(cat $W/resolv.conf)"
+# büyük dosya
+head -c 3000000 /dev/urandom > $W/www/big.bin
+s=$(nx gcla curl -s -m 20 http://198.51.100.2/big.bin | sha256sum | cut -c1-16); e=$(sha256sum < $W/www/big.bin | cut -c1-16)
+[ "$s" = "$e" ] && ok "3 MB indirme bütünlüğü" || bad "büyük dosya bozuk"
+
+echo "== yalnızca mesh / mesh only (beta)"
+python3 - "$W/srv/beta.json" <<'P'
+import json,sys; p=sys.argv[1]; c=json.load(open(p)); c["full_tunnel"]=False; c["mesh"]=True; c["set_dns"]=False; json.dump(c,open(p,"w"))
+P
+python3 - "$W/srv/alfa.json" <<'P'
+import json,sys; p=sys.argv[1]; c=json.load(open(p)); c["mesh"]=True; json.dump(c,open(p,"w"))
+P
+kill -INT $APID; wait $APID 2>/dev/null
+grep -q "nameserver 9.9.9.9" $W/resolv.conf && ok "çıkışta DNS geri yüklendi" || bad "DNS geri yüklenmedi"
+nx gcla cat /proc/net/route | grep -q gecit0 && bad "çıkışta rotalar kalmış" || ok "bağlantı kesilince rotalar temizlendi"
+nx gcla cat /proc/net/route | awk '$2=="0164A8C0" && $8=="FFFFFFFF"' | grep -q . && bad "bypass rotası kalmış" || ok "bypass rotası temizlendi"
+
+nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a.log 2>&1 &
+nsenter --net=$NS/gclb env GECIT_HOME=$W/b $BIN connect -config $W/srv/beta.json > $W/b.log 2>&1 &
+for i in $(seq 1 40); do grep -q "direct link" $W/a.log && grep -q "direct link" $W/b.log && break; sleep 0.3; done
+grep -q "mesh_key" $W/srv/alfa.json && ok "mesh anahtarı üretilip kaydedildi" || bad "mesh anahtarı kaydedilmedi"
+grep -q "direct link" $W/a.log && ok "alfa<->beta doğrudan P2P bağlantı" || { bad "P2P kurulamadı"; tail -5 $W/a.log $W/b.log; }
+nx gclb curl -s -m 3 http://198.51.100.2/ >/dev/null && bad "mesh-only istemci internete tünelden çıktı" || ok "beta (bölünmüş tünel) internete tünelden çıkmıyor"
+(nx gclb python3 -c "
+import socket;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('10.8.0.3',9000));s.listen(1)
+c,a=s.accept();c.sendall(b'beta-cevap:'+a[0].encode());c.close()" &) ; sleep 0.5
+r=$(nx gcla python3 -c "
+import socket;s=socket.create_connection(('10.8.0.3',9000),3);print(s.recv(100).decode())")
+[ "$r" = "beta-cevap:10.8.0.2" ] && ok "alfa -> beta TCP (mesh IP'leri üzerinden)" || bad "mesh TCP: '$r'"
+echo "  sunucu günlüğü: $(grep -c 'joined' $W/srv.log) mesh katılımı"
+
+echo "== P2P engelli: sunucu üzerinden aktarma / relay fallback"
+pkill -INT -f "gecit connect"; sleep 1.5
+nsenter --net=$NS/gsrv iptables -I FORWARD -p udp -s 192.168.100.0/24 -d 192.168.100.0/24 -j DROP
+nsenter --net=$NS/gcla unshare --mount sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && exec env GECIT_HOME=$W/a $BIN connect -config $W/srv/alfa.json" > $W/a2.log 2>&1 &
+nsenter --net=$NS/gclb env GECIT_HOME=$W/b $BIN connect -config $W/srv/beta.json > $W/b2.log 2>&1 &
+for i in $(seq 1 30); do grep -q "connected ✓" $W/a2.log && grep -q "connected ✓" $W/b2.log && break; sleep 0.3; done
+sleep 4
+(nx gclb python3 -c "
+import socket;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('10.8.0.3',9001));s.listen(1)
+c,a=s.accept();c.sendall(b'relay-ok');c.close()" &) ; sleep 0.5
+r=$(nx gcla python3 -c "
+import socket;s=socket.create_connection(('10.8.0.3',9001),5);print(s.recv(100).decode())")
+[ "$r" = "relay-ok" ] && ok "P2P yokken trafik sunucu üzerinden akıyor" || bad "aktarma çalışmadı: '$r'"
+grep -q "direct link" $W/a2.log && bad "UDP engelliyken doğrudan bağlantı raporlandı" || ok "UDP engelliyken doğrudan bağlantı yok (beklenen)"
+nsenter --net=$NS/gsrv iptables -D FORWARD -p udp -s 192.168.100.0/24 -d 192.168.100.0/24 -j DROP
+
+echo "== güvenlik / security"
+# Yanlış token
+python3 - "$W/srv/alfa.json" "$W/bad.json" <<'P'
+import json,sys; c=json.load(open(sys.argv[1])); c["token"]="x"*43; json.dump(c,open(sys.argv[2],"w"))
+P
+python3 - "$W/bad.json" <<'P'
+import json,sys; p=sys.argv[1]; c=json.load(open(p)); c["set_dns"]=False; json.dump(c,open(p,"w"))
+P
+GECIT_HOME=$W/x timeout 10 nsenter --net=$NS/gcla $BIN connect -config $W/bad.json > $W/x.log 2>&1
+grep -q "reddetti" $W/x.log && ok "geçersiz token reddedildi" || bad "geçersiz token: $(tail -1 $W/x.log)"
+r=$(nx gcla curl -sk -m 3 https://192.168.100.1/)
+echo "$r" | grep -q "Welcome to nginx" && ok "tarayıcıya sıradan nginx sayfası görünüyor" || bad "sahte site: $r"
+
+echo "== sunucu kapanışı / server shutdown"
+nsenter --net=$NS/gsrv iptables -t nat -S | grep -q MASQUERADE && ok "NAT kuralı etkin" || bad "NAT kuralı yok"
+pkill -INT -f "gecit server" ; sleep 1.5
+nsenter --net=$NS/gsrv iptables -t nat -S | grep -q MASQUERADE && bad "NAT kuralı kalmış" || ok "sunucu çıkışta iptables'ı temizledi"
+echo
+echo "SONUÇ / RESULT: $pass başarılı, $fail başarısız"
+[ $fail -eq 0 ]

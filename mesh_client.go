@@ -1,0 +1,700 @@
+package main
+
+// Geçit Mesh istemcisi: eşlerle doğrudan şifreli UDP bağlantısı (NAT delme),
+// olmazsa sunucu üzerinden aktarma (TLS tüneli).
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	meshKeepalive   = 10 * time.Second
+	meshDeadAfter   = 30 * time.Second
+	meshInitRetry   = 3 * time.Second
+	meshPunchEvery  = 2 * time.Second
+	meshTick        = 500 * time.Millisecond
+	maxKeypairsPeer = 3
+)
+
+var errMeshDisabled = errors.New("mesh disabled")
+
+type meshPeer struct {
+	name      string
+	ip        netip.Addr
+	pub       []byte
+	initiator bool // statik anahtarı küçük olan başlatır
+
+	mu            sync.Mutex
+	candidates    []netip.AddrPort // sunucudan + punch ile öğrenilen
+	endpoint      netip.AddrPort   // doğrulanmış (son geçerli paketin kaynağı)
+	cur, prev     *keypair
+	next          *keypair // yanıtlayıcı: ilk veri paketiyle onaylanacak
+	pending       *pendingInit
+	lastInit      time.Time
+	lastPunch     time.Time
+	lastTS        []byte
+	lastRx        time.Time
+	lastTx        time.Time
+	lastHandshake time.Time
+	rx, tx        atomic.Uint64
+}
+
+func (p *meshPeer) directLocked(now time.Time) bool {
+	return p.cur != nil && p.endpoint.IsValid() && now.Sub(p.lastRx) < meshDeadAfter && !p.cur.expired(now)
+}
+
+type keyRef struct {
+	peer *meshPeer
+	kp   *keypair
+}
+
+type Mesh struct {
+	static *ecdh.PrivateKey
+	pub    []byte
+	conn   *net.UDPConn
+	dev    Device
+	selfIP netip.Addr
+	server netip.Addr
+
+	mu       sync.RWMutex
+	peers    map[netip.Addr]*meshPeer
+	byKey    map[string]*meshPeer
+	idx      map[uint32]keyRef
+	pendIdx  map[uint32]*meshPeer
+	nodeID   []byte
+	pingKey  []byte
+	srvUDP   netip.AddrPort
+	publicEP netip.AddrPort
+	online   bool
+
+	initWindow time.Time // yalnızca recvLoop'ta kullanılır
+	initCount  int
+
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func decodeMeshKey(s string) (*ecdh.PrivateKey, error) {
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return nil, err
+	}
+	return ecdh.X25519().NewPrivateKey(b)
+}
+
+func newMesh(static *ecdh.PrivateKey, dev Device, selfIP, server netip.Addr, port int) (*Mesh, error) {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: port})
+	if err != nil {
+		return nil, fmt.Errorf("mesh UDP: %w", err)
+	}
+	conn.SetReadBuffer(4 << 20)
+	conn.SetWriteBuffer(4 << 20)
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &Mesh{static: static, pub: static.PublicKey().Bytes(), conn: conn, dev: dev, selfIP: selfIP, server: server,
+		peers: map[netip.Addr]*meshPeer{}, byKey: map[string]*meshPeer{}, idx: map[uint32]keyRef{},
+		pendIdx: map[uint32]*meshPeer{}, ctx: ctx, cancel: cancel}
+	go m.recvLoop()
+	go m.timerLoop()
+	return m, nil
+}
+
+func (m *Mesh) Close() {
+	m.cancel()
+	m.conn.Close()
+}
+
+func (m *Mesh) localEndpoints() []netip.AddrPort {
+	port := uint16(m.conn.LocalAddr().(*net.UDPAddr).Port)
+	var out []netip.AddrPort
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		ipn, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(ipn.IP)
+		if !ok {
+			continue
+		}
+		ip = ip.Unmap()
+		if !ip.Is4() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip == m.selfIP {
+			continue
+		}
+		out = append(out, netip.AddrPortFrom(ip, port))
+	}
+	return out
+}
+
+// ---- kontrol kanalı ----
+
+// runControl, koordinasyon sunucusuna bağlı kalır; kopunca yeniden bağlanır.
+func (m *Mesh) runControl(dial func(ctx context.Context) (net.Conn, error), token, host string) {
+	backoff := time.Second
+	for m.ctx.Err() == nil {
+		err := m.controlOnce(dial, token, host)
+		if errors.Is(err, errMeshDisabled) {
+			log.Printf("mesh: sunucuda kapalı / disabled on the server")
+			return
+		}
+		m.mu.Lock()
+		m.online = false
+		m.mu.Unlock()
+		if m.ctx.Err() != nil {
+			return
+		}
+		log.Printf("mesh kontrol kanalı / control: %v (%v sonra)", err, backoff)
+		select {
+		case <-time.After(backoff):
+		case <-m.ctx.Done():
+			return
+		}
+		backoff = min(backoff*2, 30*time.Second)
+	}
+}
+
+func (m *Mesh) controlOnce(dial func(ctx context.Context) (net.Conn, error), token, host string) error {
+	c, err := dial(m.ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	stop := context.AfterFunc(m.ctx, func() { c.Close() })
+	defer stop()
+	eps := m.localEndpoints()
+	es := make([]string, len(eps))
+	for i, e := range eps {
+		es[i] = e.String()
+	}
+	c.SetDeadline(time.Now().Add(handshakeTimeout))
+	fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAuthorization: Bearer %s\r\nX-Mesh-Key: %s\r\nX-Mesh-Endpoints: %s\r\n\r\n",
+		meshPath, host, token, base64.StdEncoding.EncodeToString(m.pub), joinComma(es))
+	br := bufio.NewReader(c)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		return errMeshDisabled
+	}
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("sunucu mesh'i reddetti: %s", resp.Status)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 64*1024), 4<<20)
+	for {
+		c.SetReadDeadline(time.Now().Add(2 * meshPushInterval))
+		if !sc.Scan() {
+			if sc.Err() != nil {
+				return sc.Err()
+			}
+			return errors.New("bağlantı kapandı")
+		}
+		var msg meshMsg
+		if err := json.Unmarshal(sc.Bytes(), &msg); err != nil {
+			return err
+		}
+		switch msg.Type {
+		case "hello":
+			id, _ := hex.DecodeString(msg.ID)
+			pk, _ := hex.DecodeString(msg.PingKey)
+			if len(id) != 16 || len(pk) != 32 || msg.UDPPort == 0 {
+				return errors.New("geçersiz hello")
+			}
+			m.mu.Lock()
+			m.nodeID, m.pingKey = id, pk
+			m.srvUDP = netip.AddrPortFrom(m.server, uint16(msg.UDPPort))
+			m.online = true
+			m.mu.Unlock()
+			m.pingServer()
+			log.Printf("mesh çevrimiçi / online (%s)", msg.Self.IP)
+		case "peers":
+			m.setPeers(msg.Peers)
+		}
+	}
+}
+
+func joinComma(s []string) string {
+	var b bytes.Buffer
+	for i, x := range s {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(x)
+	}
+	return b.String()
+}
+
+func (m *Mesh) setPeers(list []MeshPeer) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seen := map[netip.Addr]bool{}
+	for _, mp := range list {
+		ip, err := netip.ParseAddr(mp.IP)
+		if err != nil || ip == m.selfIP {
+			continue
+		}
+		pub, err := base64.StdEncoding.DecodeString(mp.Key)
+		if err != nil || len(pub) != 32 || bytes.Equal(pub, m.pub) {
+			continue
+		}
+		var cands []netip.AddrPort
+		for _, e := range mp.Endpoints {
+			if ap, err := netip.ParseAddrPort(e); err == nil {
+				cands = append(cands, ap)
+			}
+		}
+		seen[ip] = true
+		p := m.peers[ip]
+		if p != nil && !bytes.Equal(p.pub, pub) {
+			m.removePeerLocked(p) // anahtar değişti (cihaz yeniden kuruldu)
+			p = nil
+		}
+		if p == nil {
+			p = &meshPeer{name: mp.Name, ip: ip, pub: pub, initiator: bytes.Compare(m.pub, pub) < 0}
+			m.peers[ip] = p
+			m.byKey[string(pub)] = p
+		}
+		p.mu.Lock()
+		p.name = mp.Name
+		p.candidates = cands
+		p.lastInit, p.lastPunch = time.Time{}, time.Time{} // hemen dene
+		p.mu.Unlock()
+	}
+	for ip, p := range m.peers {
+		if !seen[ip] {
+			m.removePeerLocked(p)
+		}
+	}
+}
+
+func (m *Mesh) removePeerLocked(p *meshPeer) {
+	delete(m.peers, p.ip)
+	delete(m.byKey, string(p.pub))
+	for i, r := range m.idx {
+		if r.peer == p {
+			delete(m.idx, i)
+		}
+	}
+	for i, pp := range m.pendIdx {
+		if pp == p {
+			delete(m.pendIdx, i)
+		}
+	}
+}
+
+// ---- UDP ----
+
+func (m *Mesh) send(b []byte, to netip.AddrPort) {
+	if to.IsValid() {
+		m.conn.WriteToUDPAddrPort(b, to)
+	}
+}
+
+func (m *Mesh) pingServer() {
+	m.mu.RLock()
+	id, key, to := m.nodeID, m.pingKey, m.srvUDP
+	m.mu.RUnlock()
+	if id == nil {
+		return
+	}
+	pkt := make([]byte, 0, 41)
+	pkt = append(pkt, msgSrvPing)
+	pkt = append(pkt, id...)
+	pkt = binary.BigEndian.AppendUint64(pkt, uint64(time.Now().Unix()))
+	pkt = append(pkt, pingMAC(key, pkt[1:17], pkt[17:25])...)
+	m.send(pkt, to)
+}
+
+func (m *Mesh) recvLoop() {
+	buf := make([]byte, maxPacket)
+	for {
+		n, src, err := m.conn.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			if m.ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+		if n == 0 {
+			continue
+		}
+		src = netip.AddrPortFrom(src.Addr().Unmap(), src.Port())
+		pkt := buf[:n]
+		switch pkt[0] {
+		case msgData:
+			m.handleData(pkt, src)
+		case msgInit:
+			m.handleInit(pkt, src)
+		case msgResp:
+			m.handleResp(pkt, src)
+		case msgPunch:
+			m.handlePunch(pkt, src)
+		case msgSrvPong:
+			if n == 7 && src.Addr() == m.server {
+				ep := netip.AddrPortFrom(netip.AddrFrom4([4]byte(pkt[1:5])), binary.BigEndian.Uint16(pkt[5:7]))
+				m.mu.Lock()
+				m.publicEP = ep
+				m.mu.Unlock()
+			}
+		}
+	}
+}
+
+func (m *Mesh) registerKP(p *meshPeer, kp *keypair) {
+	m.mu.Lock()
+	m.idx[kp.localIdx] = keyRef{p, kp}
+	m.mu.Unlock()
+}
+
+func (m *Mesh) unregisterKP(kp *keypair) {
+	if kp == nil {
+		return
+	}
+	m.mu.Lock()
+	delete(m.idx, kp.localIdx)
+	m.mu.Unlock()
+}
+
+func (m *Mesh) handleInit(pkt []byte, src netip.AddrPort) {
+	// Sel saldırısına karşı: saniyede en çok ~100 el sıkışma işlenir (her biri 2 DH).
+	now := time.Now()
+	if now.Sub(m.initWindow) > time.Second {
+		m.initWindow, m.initCount = now, 0
+	}
+	if m.initCount++; m.initCount > 100 {
+		return
+	}
+	ir, err := consumeInit(m.static, pkt)
+	if err != nil {
+		return
+	}
+	m.mu.RLock()
+	p := m.byKey[string(ir.peerPub)]
+	m.mu.RUnlock()
+	if p == nil {
+		return // bilinmeyen cihaz
+	}
+	p.mu.Lock()
+	if p.lastTS != nil && bytes.Compare(ir.ts, p.lastTS) <= 0 {
+		p.mu.Unlock()
+		return // tekrar saldırısı / eski el sıkışma
+	}
+	resp, kp, err := createResp(ir)
+	if err != nil {
+		p.mu.Unlock()
+		return
+	}
+	p.lastTS = ir.ts
+	old := p.next
+	p.next = kp
+	p.mu.Unlock()
+	m.unregisterKP(old)
+	m.registerKP(p, kp)
+	m.send(resp, src)
+}
+
+func (m *Mesh) handleResp(pkt []byte, src netip.AddrPort) {
+	if len(pkt) != respLen {
+		return
+	}
+	i := binary.LittleEndian.Uint32(pkt[5:9])
+	m.mu.RLock()
+	p := m.pendIdx[i]
+	m.mu.RUnlock()
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.pending == nil || p.pending.idx != i {
+		p.mu.Unlock()
+		return
+	}
+	kp, err := consumeResp(m.static, p.pending, pkt)
+	if err != nil {
+		p.mu.Unlock()
+		return
+	}
+	p.pending = nil
+	drop := p.prev
+	p.prev, p.cur = p.cur, kp
+	p.endpoint = src
+	now := time.Now()
+	p.lastRx, p.lastHandshake = now, now
+	p.mu.Unlock()
+	m.mu.Lock()
+	delete(m.pendIdx, i)
+	m.mu.Unlock()
+	m.unregisterKP(drop)
+	m.registerKP(p, kp)
+	log.Printf("mesh: %s ile doğrudan bağlantı / direct link (%s)", p.name, src)
+	m.sendKeepalive(p) // yanıtlayıcının anahtarı onaylaması için
+}
+
+func (m *Mesh) handlePunch(pkt []byte, src netip.AddrPort) {
+	if len(pkt) != 33 {
+		return
+	}
+	m.mu.RLock()
+	p := m.byKey[string(pkt[1:33])]
+	m.mu.RUnlock()
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	known := false
+	for _, c := range p.candidates {
+		if c == src {
+			known = true
+		}
+	}
+	if !known && len(p.candidates) < 24 {
+		p.candidates = append([]netip.AddrPort{src}, p.candidates...)
+	}
+	if p.initiator && !p.directLocked(time.Now()) && time.Since(p.lastInit) > 500*time.Millisecond {
+		p.lastInit = time.Time{}
+	}
+	p.mu.Unlock()
+}
+
+func (m *Mesh) handleData(pkt []byte, src netip.AddrPort) {
+	if len(pkt) < dataHdrLen {
+		return
+	}
+	m.mu.RLock()
+	ref, ok := m.idx[binary.LittleEndian.Uint32(pkt[1:5])]
+	m.mu.RUnlock()
+	if !ok {
+		return
+	}
+	plain, err := ref.kp.decrypt(pkt)
+	if err != nil {
+		return
+	}
+	p := ref.peer
+	now := time.Now()
+	p.mu.Lock()
+	var drop *keypair
+	if p.next == ref.kp { // yanıtlayıcı: anahtar onaylandı
+		drop = p.prev
+		p.prev, p.cur, p.next = p.cur, p.next, nil
+		p.lastHandshake = now
+		log.Printf("mesh: %s ile doğrudan bağlantı / direct link (%s)", p.name, src)
+	}
+	p.endpoint = src // dolaşım (roaming): son geçerli kaynağı izle
+	p.lastRx = now
+	p.mu.Unlock()
+	m.unregisterKP(drop)
+	if len(plain) == 0 {
+		return // keepalive
+	}
+	if s, ok := ipv4Src(plain); !ok || s != p.ip {
+		return // eş yalnızca kendi IP'siyle gönderebilir
+	}
+	p.rx.Add(uint64(len(plain)))
+	m.dev.Write(plain)
+}
+
+func (m *Mesh) sendKeepalive(p *meshPeer) {
+	p.mu.Lock()
+	kp, to := p.cur, p.endpoint
+	p.lastTx = time.Now()
+	p.mu.Unlock()
+	if kp == nil {
+		return
+	}
+	if b, err := kp.encrypt(nil); err == nil {
+		m.send(b, to)
+	}
+}
+
+// TrySend, hedef doğrudan bağlı bir eşse paketi UDP ile gönderir.
+func (m *Mesh) TrySend(pkt []byte) bool {
+	dst, ok := ipv4Dst(pkt)
+	if !ok {
+		return false
+	}
+	m.mu.RLock()
+	p := m.peers[dst]
+	m.mu.RUnlock()
+	if p == nil {
+		return false
+	}
+	now := time.Now()
+	p.mu.Lock()
+	if !p.directLocked(now) {
+		p.mu.Unlock()
+		return false
+	}
+	kp, to := p.cur, p.endpoint
+	p.lastTx = now
+	p.mu.Unlock()
+	b, err := kp.encrypt(pkt)
+	if err != nil {
+		return false
+	}
+	if _, err := m.conn.WriteToUDPAddrPort(b, to); err != nil {
+		return false
+	}
+	p.tx.Add(uint64(len(pkt)))
+	return true
+}
+
+func (m *Mesh) timerLoop() {
+	t := time.NewTicker(meshTick)
+	defer t.Stop()
+	lastPing := time.Time{}
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-t.C:
+		}
+		now := time.Now()
+		if now.Sub(lastPing) > meshPingInterval {
+			m.pingServer()
+			lastPing = now
+		}
+		m.mu.RLock()
+		peers := make([]*meshPeer, 0, len(m.peers))
+		for _, p := range m.peers {
+			peers = append(peers, p)
+		}
+		online := m.online
+		m.mu.RUnlock()
+		for _, p := range peers {
+			m.tickPeer(p, now, online)
+		}
+	}
+}
+
+func (m *Mesh) tickPeer(p *meshPeer, now time.Time, online bool) {
+	p.mu.Lock()
+	var drop []*keypair
+	for _, k := range []**keypair{&p.prev, &p.cur, &p.next} {
+		if *k != nil && (*k).expired(now) {
+			drop = append(drop, *k)
+			*k = nil
+		}
+	}
+	if p.cur != nil && now.Sub(p.lastRx) > meshDeadAfter {
+		p.endpoint = netip.AddrPort{} // bağlantı öldü: aktarmaya düş
+	}
+	targets := append([]netip.AddrPort(nil), p.candidates...)
+	if p.endpoint.IsValid() {
+		targets = append([]netip.AddrPort{p.endpoint}, targets...)
+	}
+	targets = dedupAP(targets)
+	needKey := p.cur == nil || !p.endpoint.IsValid() || now.Sub(p.cur.created) > rekeyAfter
+	var initMsg []byte
+	var punch bool
+	var oldPend uint32
+	if online && len(targets) > 0 {
+		if p.initiator && needKey && now.Sub(p.lastInit) > meshInitRetry {
+			msg, pend, err := createInit(m.static, p.pub, now)
+			if err == nil {
+				if p.pending != nil {
+					oldPend = p.pending.idx
+				}
+				p.pending, p.lastInit, initMsg = pend, now, msg
+			}
+		}
+		if !p.initiator && (p.cur == nil || !p.endpoint.IsValid()) && now.Sub(p.lastPunch) > meshPunchEvery {
+			p.lastPunch, punch = now, true
+		}
+	}
+	keep := p.directLocked(now) && now.Sub(p.lastTx) > meshKeepalive
+	pend := p.pending
+	p.mu.Unlock()
+
+	for _, k := range drop {
+		m.unregisterKP(k)
+	}
+	if initMsg != nil {
+		m.mu.Lock()
+		if oldPend != 0 {
+			delete(m.pendIdx, oldPend)
+		}
+		m.pendIdx[pend.idx] = p
+		m.mu.Unlock()
+		for _, t := range targets {
+			m.send(initMsg, t)
+		}
+	}
+	if punch {
+		pk := append([]byte{msgPunch}, m.pub...)
+		for _, t := range targets {
+			m.send(pk, t)
+		}
+	}
+	if keep {
+		m.sendKeepalive(p)
+	}
+}
+
+func dedupAP(in []netip.AddrPort) []netip.AddrPort {
+	seen := map[netip.AddrPort]bool{}
+	out := in[:0]
+	for _, a := range in {
+		if a.IsValid() && !seen[a] {
+			seen[a] = true
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// ---- durum ----
+
+type PeerStatus struct {
+	Name          string    `json:"name"`
+	IP            string    `json:"ip"`
+	Direct        bool      `json:"direct"`
+	Endpoint      string    `json:"endpoint,omitempty"`
+	LastHandshake time.Time `json:"last_handshake"`
+	RX            uint64    `json:"rx"`
+	TX            uint64    `json:"tx"`
+}
+
+func (m *Mesh) Status() (online bool, public string, peers []PeerStatus) {
+	m.mu.RLock()
+	online = m.online
+	if m.publicEP.IsValid() {
+		public = m.publicEP.String()
+	}
+	list := make([]*meshPeer, 0, len(m.peers))
+	for _, p := range m.peers {
+		list = append(list, p)
+	}
+	m.mu.RUnlock()
+	now := time.Now()
+	peers = []PeerStatus{}
+	for _, p := range list {
+		p.mu.Lock()
+		ps := PeerStatus{Name: p.name, IP: p.ip.String(), Direct: p.directLocked(now), LastHandshake: p.lastHandshake,
+			RX: p.rx.Load(), TX: p.tx.Load()}
+		if ps.Direct {
+			ps.Endpoint = p.endpoint.String()
+		}
+		p.mu.Unlock()
+		peers = append(peers, ps)
+	}
+	sort.Slice(peers, func(i, j int) bool { return peers[i].Name < peers[j].Name })
+	return
+}

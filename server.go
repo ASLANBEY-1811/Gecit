@@ -1,0 +1,274 @@
+package main
+
+import (
+	"bufio"
+	"crypto/tls"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type session struct {
+	user   string
+	ip     netip.Addr
+	remote string
+	since  time.Time
+	out    chan []byte
+	done   chan struct{}
+	once   sync.Once
+	conn   net.Conn
+	rx, tx atomic.Uint64
+}
+
+func (s *session) close() {
+	s.once.Do(func() { close(s.done); s.conn.Close() })
+}
+
+type Server struct {
+	store *ConfigStore
+	dev   Device
+	gw    netip.Prefix // sunucunun tünel adresi (ör. 10.8.0.1/24)
+	mesh  *meshCoord
+	mu    sync.RWMutex
+	users map[string]User // token hash -> kullanıcı
+	sess  map[netip.Addr]*session
+	logf  func(string, ...any)
+	start time.Time
+}
+
+func newServer(store *ConfigStore, dev Device) *Server {
+	cfg := store.Get()
+	pfx := netip.MustParsePrefix(cfg.Subnet).Masked()
+	s := &Server{
+		store: store,
+		dev:   dev,
+		gw:    netip.PrefixFrom(pfx.Addr().Next(), pfx.Bits()),
+		sess:  map[netip.Addr]*session{},
+		logf:  log.Printf,
+		start: time.Now(),
+	}
+	s.mesh = newMeshCoord(s)
+	s.setUsers(cfg.Users)
+	store.onChange = func(c ServerConfig) { s.setUsers(c.Users) }
+	return s
+}
+
+func (s *Server) setUsers(us []User) {
+	m := map[string]User{}
+	for _, u := range us {
+		if !u.Disabled {
+			m[strings.ToLower(u.TokenSHA256)] = u
+		}
+	}
+	valid := map[string]bool{}
+	for _, u := range m {
+		valid[u.Name+"|"+u.IP] = true
+	}
+	s.mu.Lock()
+	s.users = m
+	// Silinmiş veya devre dışı kullanıcıların oturumlarını kapat
+	for _, ss := range s.sess {
+		if !valid[ss.user+"|"+ss.ip.String()] {
+			ss.close()
+		}
+	}
+	s.mu.Unlock()
+	s.mesh.prune(valid)
+}
+
+func (s *Server) auth(r *http.Request) (User, bool) {
+	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if tok == "" {
+		return User{}, false
+	}
+	s.mu.RLock()
+	u, ok := s.users[tokenHash(tok)]
+	s.mu.RUnlock()
+	return u, ok
+}
+
+// tunLoop, TUN'dan okunan paketleri hedef istemciye yönlendirir.
+func (s *Server) tunLoop() error {
+	buf := make([]byte, maxPacket)
+	for {
+		n, err := s.dev.Read(buf)
+		if err != nil {
+			return err
+		}
+		dst, ok := ipv4Dst(buf[:n])
+		if !ok {
+			continue
+		}
+		s.mu.RLock()
+		ss := s.sess[dst]
+		s.mu.RUnlock()
+		if ss == nil {
+			continue
+		}
+		p := make([]byte, n)
+		copy(p, buf[:n])
+		select {
+		case ss.out <- p:
+			ss.tx.Add(uint64(n))
+		default: // kuyruk dolu: düşür (TCP yeniden gönderir)
+		}
+	}
+}
+
+func (s *Server) Serve(ln net.Listener) error {
+	cfg := s.store.Get()
+	cert, err := tls.LoadX509KeyPair(cfg.Cert, cfg.Key)
+	if err != nil {
+		return err
+	}
+	tcfg := &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS13,
+		NextProtos:   []string{"http/1.1"},
+	}
+	tl := tls.NewListener(ln, tcfg)
+	for {
+		c, err := tl.Accept()
+		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				time.Sleep(50 * time.Millisecond)
+				continue
+			}
+			return err
+		}
+		go s.handle(c)
+	}
+}
+
+const fakeIndex = `<!DOCTYPE html>
+<html><head><title>Welcome to nginx!</title></head>
+<body><h1>Welcome to nginx!</h1>
+<p>If you see this page, the nginx web server is successfully installed and working.</p>
+</body></html>
+`
+
+func fakeResponse(c net.Conn, path string) {
+	status, body := "404 Not Found", "<html><head><title>404 Not Found</title></head><body><center><h1>404 Not Found</h1></center><hr><center>nginx</center></body></html>\n"
+	if path == "/" || path == "/index.html" {
+		status, body = "200 OK", fakeIndex
+	}
+	fmt.Fprintf(c, "HTTP/1.1 %s\r\nServer: nginx\r\nDate: %s\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+		status, time.Now().UTC().Format(http.TimeFormat), len(body), body)
+}
+
+func (s *Server) handle(c net.Conn) {
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(handshakeTimeout))
+	br := bufio.NewReaderSize(c, 64*1024)
+	req, err := http.ReadRequest(br)
+	if err != nil {
+		if !strings.Contains(err.Error(), "EOF") {
+			fmt.Fprint(c, "HTTP/1.1 400 Bad Request\r\nServer: nginx\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+		}
+		return
+	}
+	u, ok := s.auth(req)
+	switch {
+	case ok && req.URL.Path == tunnelPath && strings.EqualFold(req.Header.Get("Upgrade"), "websocket"):
+		s.handleTunnel(c, br, u)
+	case ok && req.URL.Path == meshPath:
+		s.mesh.handleControl(c, req, u)
+	default:
+		if req.Header.Get("Authorization") != "" {
+			s.logf("reddedildi / rejected: %s (geçersiz token)", c.RemoteAddr())
+		}
+		fakeResponse(c, req.URL.Path)
+	}
+}
+
+func (s *Server) handleTunnel(c net.Conn, br *bufio.Reader, u User) {
+	cfg := s.store.Get()
+	ip, err := netip.ParseAddr(u.IP)
+	if err != nil {
+		s.logf("kullanıcı %s için geçersiz IP %q", u.Name, u.IP)
+		return
+	}
+	ss := &session{user: u.Name, ip: ip, remote: c.RemoteAddr().String(), since: time.Now(),
+		out: make(chan []byte, queueLen), done: make(chan struct{}), conn: c}
+	s.mu.Lock()
+	if old := s.sess[ip]; old != nil {
+		old.close() // aynı kullanıcı yeniden bağlandı
+	}
+	s.sess[ip] = ss
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		if s.sess[ip] == ss {
+			delete(s.sess, ip)
+		}
+		s.mu.Unlock()
+		ss.close()
+		s.logf("ayrıldı / disconnected: %s (%s)", u.Name, ip)
+	}()
+
+	pfxBits := netip.MustParsePrefix(cfg.Subnet).Bits()
+	routes := append([]string{netip.MustParsePrefix(cfg.Subnet).Masked().String()}, cfg.PushRoutes...)
+	hdr := fmt.Sprintf("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
+		"X-Tunnel-Addr: %s/%d\r\nX-Tunnel-Gateway: %s\r\nX-Tunnel-MTU: %d\r\nX-Tunnel-DNS: %s\r\nX-Tunnel-Routes: %s\r\n\r\n",
+		ip, pfxBits, s.gw.Addr(), cfg.MTU, cfg.DNS, strings.Join(routes, ","))
+	if _, err := fmt.Fprint(c, hdr); err != nil {
+		return
+	}
+	c.SetDeadline(time.Time{})
+	s.logf("bağlandı / connected: %s (%s) <- %s", u.Name, ip, c.RemoteAddr())
+
+	bw := bufio.NewWriterSize(c, 64*1024)
+	go func() {
+		frameWriter(bw, ss.out, ss.done)
+		ss.close()
+	}()
+
+	buf := make([]byte, maxPacket)
+	for {
+		c.SetReadDeadline(time.Now().Add(idleTimeout))
+		n, err := readFrame(br, buf)
+		if err != nil {
+			return
+		}
+		if n == 0 {
+			continue
+		}
+		// Sahte kaynak adresi engelle: istemci yalnızca kendi IP'siyle gönderebilir.
+		if src, ok := ipv4Src(buf[:n]); !ok || src != ip {
+			continue
+		}
+		ss.rx.Add(uint64(n))
+		if _, err := s.dev.Write(buf[:n]); err != nil {
+			s.logf("tun yazma hatası: %v", err)
+		}
+	}
+}
+
+// ---- yönetim paneli için durum ----
+
+type SessionInfo struct {
+	User   string    `json:"user"`
+	IP     string    `json:"ip"`
+	Remote string    `json:"remote"`
+	Since  time.Time `json:"since"`
+	RX     uint64    `json:"rx"`
+	TX     uint64    `json:"tx"`
+}
+
+func (s *Server) Sessions() []SessionInfo {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := []SessionInfo{}
+	for _, ss := range s.sess {
+		out = append(out, SessionInfo{ss.user, ss.ip.String(), ss.remote, ss.since, ss.rx.Load(), ss.tx.Load()})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].User < out[j].User })
+	return out
+}
