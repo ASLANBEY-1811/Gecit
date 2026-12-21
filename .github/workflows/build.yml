@@ -104,12 +104,6 @@ jobs:
           cp gecit-universal "$APP/Contents/MacOS/gecit-bin"
           chmod +x "$APP/Contents/MacOS/Gecit" "$APP/Contents/MacOS/gecit-bin"
           sed -i '' "s/1.0.0/$V/g" "$APP/Contents/Info.plist"
-          mkdir Gecit.iconset
-          for s in 16 32 128 256 512; do
-            sips -z $s $s assets/icon-mac-1024.png --out Gecit.iconset/icon_${s}x${s}.png >/dev/null
-            d=$((s*2)); sips -z $d $d assets/icon-mac-1024.png --out Gecit.iconset/icon_${s}x${s}@2x.png >/dev/null
-          done
-          iconutil -c icns Gecit.iconset -o "$APP/Contents/Resources/Gecit.icns"
           codesign --force --deep --sign - "$APP"   # ad-hoc imza (Apple Silicon için gerekli)
           ln -s /Applications build/Applications
           hdiutil create -volname "Geçit" -srcfolder build -ov -format UDZO "dist/Gecit-$V-macOS.dmg"
