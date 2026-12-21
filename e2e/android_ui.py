@@ -65,6 +65,17 @@ def edits():
     return [n for n in dump().iter("node") if n.get("class") == "android.widget.EditText"]
 
 
+def field(desc_prefix, tries=6):
+    """Alanı erişilebilirlik etiketiyle bulur; görünmüyorsa ekranı kaydırır."""
+    for i in range(tries):
+        for n in dump().iter("node"):
+            if n.get("class") == "android.widget.EditText" and (n.get("content-desc") or "").startswith(desc_prefix):
+                return n
+        adb("shell", "input", "swipe", "540", "1600", "540", "700", "300")
+        time.sleep(1)
+    raise RuntimeError(f"alan bulunamadı: {desc_prefix}")
+
+
 def type_into(node, s):
     adb("shell", "input", "tap", *map(str, center(node)))
     time.sleep(0.5)
@@ -90,19 +101,25 @@ check(find(["Bağlantıyı değiştir", "Change link"], timeout=2) is None, "esk
 shot("1-giris-acik-tema")
 
 tap(["Hesap oluştur"])  # sekme
-e = edits()
-check(len(e) == 3, f"e-posta, parola ve sunucu alanları var ({len(e)})")
-type_into(e[0], "ibrahim@ornek.com")
-type_into(e[1], "cok-gizli-parola-1")
-type_into(edits()[2], TARGET)
-adb("shell", "input", "keyevent", "111")  # klavyeyi kapat (ESC)
+check(len(edits()) >= 2, f"giriş alanları görünüyor ({len(edits())})")
+type_into(field("E-posta"), "ibrahim@ornek.com")
+adb("shell", "input", "keyevent", "4")  # klavyeyi kapat
+type_into(field("Parola"), "cok-gizli-parola-1")
+adb("shell", "input", "keyevent", "4")
+type_into(field("Sunucu"), TARGET)
+adb("shell", "input", "keyevent", "4")
 time.sleep(1)
 shot("2-hesap-olustur-dolu")
 
-# Gönder: ekrandaki birincil "Hesap oluştur" düğmesi (sekmeden sonra gelen ikinci eşleşme)
-nodes = [n for n in dump().iter("node") if (n.get("text") or "") == "Hesap oluştur"]
-check(len(nodes) == 2, "sekme ve gönder düğmesi")
-adb("shell", "input", "tap", *map(str, center(nodes[-1])))
+# Gönder: birincil "Hesap oluştur" düğmesi (sekmeden sonraki eşleşme; görünmüyorsa kaydır)
+for _ in range(4):
+    nodes = [n for n in dump().iter("node") if (n.get("text") or "") == "Hesap oluştur" and n.get("class") == "android.widget.Button"]
+    if nodes:
+        break
+    adb("shell", "input", "swipe", "540", "1600", "540", "700", "300")
+    time.sleep(1)
+check(len(nodes) == 1, "gönder düğmesi bulundu")
+adb("shell", "input", "tap", *map(str, center(nodes[0])))
 
 print("== VPN izni")
 ok = find(["Tamam", "OK", "TAMAM"], timeout=30)
@@ -140,12 +157,15 @@ check(find(["Giriş yap"], timeout=10) is not None, "çıkış sonrası giriş e
 shot("7-cikis-sonrasi-koyu")
 
 print("== Aynı hesapla tekrar giriş (yeni cihaz açılmamalı)")
-e = edits()
-if len(e) >= 2:
-    type_into(e[1], "cok-gizli-parola-1")
-    adb("shell", "input", "keyevent", "111")
-    nodes = [n for n in dump().iter("node") if (n.get("text") or "") == "Giriş yap"]
-    adb("shell", "input", "tap", *map(str, center(nodes[-1])))
+if True:
+    type_into(field("Parola"), "cok-gizli-parola-1")
+    adb("shell", "input", "keyevent", "4")
+    time.sleep(1)
+    nodes = [n for n in dump().iter("node") if (n.get("text") or "") == "Giriş yap" and n.get("class") == "android.widget.Button"]
+    if not nodes:
+        adb("shell", "input", "swipe", "540", "1600", "540", "700", "300"); time.sleep(1)
+        nodes = [n for n in dump().iter("node") if (n.get("text") or "") == "Giriş yap" and n.get("class") == "android.widget.Button"]
+    adb("shell", "input", "tap", *map(str, center(nodes[0])))
     check(find(["Korunuyor"], timeout=40) is not None, "tekrar giriş yapıp bağlandı")
     time.sleep(2)
     srv = open(SRVLOG).read()

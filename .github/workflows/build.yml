@@ -249,6 +249,7 @@ jobs:
           api-level: 34
           target: google_apis
           arch: x86_64
+          profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
           script: python3 e2e/android_ui.py "$(ls apk/*.apk | head -1)" "$TARGET" /tmp/gs/srv.log

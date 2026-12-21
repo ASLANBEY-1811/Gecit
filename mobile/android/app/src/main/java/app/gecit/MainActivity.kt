@@ -112,6 +112,7 @@ class MainActivity : Activity() {
         val l = text(14f, c(R.color.muted), s = label)
         val e = EditText(this).apply {
             this.hint = hint; inputType = type; isSingleLine = true; textSize = 16f
+            contentDescription = label // ekran okuyucular (ve otomatik testler) alanı adıyla bulur
             setTextColor(c(R.color.ink)); setHintTextColor(c(R.color.muted))
             background = rounded(c(R.color.bg), 12, c(R.color.line))
             setPadding(dp(14), dp(12), dp(14), dp(12))
