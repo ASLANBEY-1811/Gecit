@@ -29,6 +29,7 @@ jobs:
         run: |
           go build -o gecit . && go build -o /tmp/nettool ./e2e/nettool
           sudo ./e2e/run.sh
+          sudo ./e2e/scenarios.sh   # hesaplar, giriş, yalıtım, aktarıcı, çökme, cihaz silme
       - name: Tek komut kurulum testi / one-command install test (systemd)
         run: |
           sudo sh install.sh --binary ./gecit --host 127.0.0.1 --port 8443 --device telefon | tee /tmp/inst.log
