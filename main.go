@@ -54,11 +54,12 @@ func main() {
 	case "adduser":
 		cfg := fs.String("config", "/etc/gecit/server.json", "sunucu yapılandırması / server config")
 		name := fs.String("name", "", "kullanıcı/cihaz adı / user or device name")
+		qr := fs.Bool("qr", true, "terminalde QR kodu göster / print a QR code")
 		fs.Parse(os.Args[2:])
 		if *name == "" {
 			log.Fatal("-name gerekli / required")
 		}
-		err = cmdAddUser(*cfg, *name)
+		err = cmdAddUser(*cfg, *name, *qr)
 	case "server":
 		cfg := fs.String("config", "/etc/gecit/server.json", "sunucu yapılandırması / server config")
 		fs.Parse(os.Args[2:])

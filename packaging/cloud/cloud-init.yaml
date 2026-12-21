@@ -1,0 +1,7 @@
+#cloud-config
+# Geçit — bulut sunucusu oluştururken "User data" alanına yapıştırın
+# (DigitalOcean, Hetzner, Vultr, Linode, AWS, Oracle Cloud…).
+# Paste into the "User data" field when creating a cloud server.
+# Kurulumdan sonra QR kodu / after install, the QR code:  sudo cat /var/log/gecit-install.log
+runcmd:
+  - [sh, -c, "curl -fsSL https://raw.githubusercontent.com/ASLANBEY-1811/Gecit/main/install.sh | sh -s -- --device telefon > /var/log/gecit-install.log 2>&1"]

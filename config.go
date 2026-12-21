@@ -383,7 +383,7 @@ func cmdInit(dir, sni, listen, subnet, public string) error {
 	return nil
 }
 
-func cmdAddUser(cfgPath, name string) error {
+func cmdAddUser(cfgPath, name string, showQR bool) error {
 	st, err := openStore(cfgPath)
 	if err != nil {
 		return err
@@ -397,7 +397,12 @@ func cmdAddUser(cfgPath, name string) error {
 		return err
 	}
 	fmt.Printf("✓ %q eklendi / added.\n  İstemci dosyası / client file: %s\n", name, out)
-	fmt.Printf("  Bağlantı adresi / connection link:\n  %s\n", clientURI(cc))
+	uri := clientURI(cc)
+	fmt.Printf("  Bağlantı adresi / connection link:\n  %s\n", uri)
+	if q, err := EncodeQR(uri, qrM); err == nil && showQR {
+		fmt.Println("\n  Geçit uygulamasında \"QR okut\" ile tarayın / scan with \"Scan QR\" in the Geçit app:")
+		fmt.Print(q.Terminal())
+	}
 	fmt.Println("  Sunucu çalışıyorsa / if the server is running: systemctl reload gecit")
 	return nil
 }

@@ -38,23 +38,33 @@ Geçit iki işi tek programda yapar:
 
 ## Hızlı başlangıç
 
-### 1. Sunucu (Linux VPS, ör. Ubuntu)
+### 1. Sunucu (Linux VPS, ör. Ubuntu) — tek komut
 
 ```sh
-# gecit-linux-amd64.tar.gz dosyasını sunucuya kopyalayıp açın, sonra:
-sudo ./install-server.sh vpn.alanadiniz.com     # alan adı yoksa sunucunun IP adresini yazın
+curl -fsSL https://raw.githubusercontent.com/ASLANBEY-1811/Gecit/main/install.sh | sudo sh
 ```
 
-Bulut sağlayıcınızın güvenlik duvarında **TCP 443** ve **UDP 443**'ü açın (UDP mesh içindir).
+Betik her şeyi kendisi yapar: programı indirir (SHA256 doğrulamalı; hazır sürüm yoksa kaynaktan derler),
+sunucunun genel IP'sini bulur, sertifika ve yapılandırmayı oluşturur, güvenlik duvarını (ufw/firewalld)
+açar, servisi başlatır ve **ilk cihazın QR kodunu terminalde gösterir**. Telefondaki Geçit uygulamasıyla
+okutmanız yeterli.
 
-Cihaz ekleyin:
+Seçenekler: `… | sudo sh -s -- --host vpn.alanadiniz.com --port 443 --device telefon`.
+Aynı komutu tekrar çalıştırmak programı günceller; cihazlara ve ayarlara dokunmaz.
+Kaldırmak için: `… | sudo sh -s -- --uninstall`.
+
+Bulut sağlayıcınızın güvenlik duvarında **TCP 443** ve **UDP 443**'ü açın (UDP hızlı yol ve P2P içindir).
+
+**Docker ile:** `docker compose up -d`, sonra `docker compose logs gecit` (QR kodu günlükte çıkar).
+**Bulut sunucusu açarken:** `packaging/cloud/cloud-init.yaml` içeriğini "User data" alanına yapıştırın;
+sunucu açılırken Geçit kendiliğinden kurulur.
+
+Yeni cihaz ekleyin:
 
 ```sh
-sudo gecit adduser -name telefon
+sudo gecit adduser -name dizustu      # bağlantı adresi + terminal QR kodu
 sudo systemctl reload gecit
 ```
-
-Ekranda `gecit://…` ile başlayan bir **bağlantı adresi** çıkar. Bunu cihaza gönderin.
 
 Yönetim panelinden kullanıcı eklerseniz bir **QR kod** da çıkar: telefonun kamerasıyla okutmanız yeterli.
 
@@ -191,7 +201,8 @@ Değişiklikten sonra: `sudo systemctl reload gecit` (kullanıcılar) veya `rest
 
 - UDP engelli ağlarda trafik TLS (TCP) üzerinden gider. Bu yol çok kayıplı ağlarda daha yavaştır.
 - Go'nun TLS parmak izi tarayıcılardan farklıdır. Çok gelişmiş DPI bunu ayırt edebilir.
-- Mobil uygulamalarda mesh P2P yok (telefonlar diğer cihazlara sunucu üzerinden ulaşır).
+- Android doğrudan P2P yapar. iPhone'da hızlı yol sunucuya UDP'dir (iOS 26+; eski sürümlerde TLS),
+  iPhone'dan diğer cihazlara trafik sunucu üzerinden geçer.
 - Windows, macOS, Android ve iOS sürümleri GitHub'da otomatik derlenir. Linux sürümü her derlemede
   gerçek ağ testlerinden geçer (`e2e/run.sh`). Diğer sistemlerde elle deneme henüz yapılmadı.
 
@@ -227,11 +238,16 @@ dependency-free Go binary.
 ### Quick start
 
 ```sh
-sudo ./install-server.sh vpn.example.com     # on a Linux VPS; open TCP 443 + UDP 443
-sudo gecit adduser -name phone && sudo systemctl reload gecit
+curl -fsSL https://raw.githubusercontent.com/ASLANBEY-1811/Gecit/main/install.sh | sudo sh
 ```
 
-Send the printed `gecit://…` link to the device. On desktops, start `Gecit.cmd` (Windows, needs
+One command on a Linux VPS: it downloads and verifies the program, creates the configuration, opens the
+firewall, starts the service and prints the first device's QR code in the terminal. Re-run it to update.
+Docker: `docker compose up -d && docker compose logs gecit`. Cloud servers: paste
+`packaging/cloud/cloud-init.yaml` into the "User data" field. Open TCP 443 + UDP 443.
+More devices: `sudo gecit adduser -name laptop && sudo systemctl reload gecit`.
+
+Scan the QR code with the Geçit app, or send the printed `gecit://…` link to the device. On desktops, start `Gecit.cmd` (Windows, needs
 `wintun.dll` from wintun.net next to `gecit.exe`), `Gecit.command` (macOS) or `gecit-app.sh` (Linux).
 Then paste the link under **Profiles** and tap the arch on **Connection**.
 

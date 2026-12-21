@@ -1,0 +1,21 @@
+# Geçit sunucusu — Docker ile / with Docker
+#   docker compose up -d
+#   docker compose logs gecit        → ilk cihazın QR kodu / first device QR code
+services:
+  gecit:
+    build: .
+    image: gecit-server
+    container_name: gecit
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    ports:
+      - "443:443/tcp"
+      - "443:443/udp"
+    environment:
+      GECIT_HOST: ""          # boşsa genel IP algılanır / empty = auto-detect public IP
+      GECIT_DEVICE: telefon   # ilk cihazın adı / first device name
+    volumes:
+      - ./gecit-data:/etc/gecit

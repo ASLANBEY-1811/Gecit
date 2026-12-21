@@ -49,11 +49,11 @@ func TestInteropServer(t *testing.T) {
 			t.Fatal("Kotlin istemcisinden UDP paketi gelmedi")
 		}
 	}
-	t.Log("✓ Kotlin -> Go UDP paketi alındı")
+	t.Log("✓ istemci (Kotlin/Swift) -> Go UDP paketi alındı")
 	env.dev.in <- ipPacket("8.8.8.8", "10.8.0.2", "go-reply-udp")
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "done")); err == nil {
-			t.Log("✓ Kotlin istemcisi cevabı UDP'den aldı")
+			t.Log("✓ istemci cevabı UDP'den aldı")
 			return
 		}
 		select {

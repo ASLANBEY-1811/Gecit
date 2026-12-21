@@ -449,3 +449,31 @@ func (q *QR) SVG(dark, light string) string {
 	b.WriteString(`"/></svg>`)
 	return b.String()
 }
+
+// Terminal çizer: her karakter iki modül satırını gösterir (▀, ön plan üst, arka plan alt).
+// Renkler ANSI ile açıkça siyah/beyaz verilir; koyu ve açık terminal temalarında okunur.
+func (q *QR) Terminal() string {
+	const quiet = 2
+	n := q.Size + 2*quiet
+	dark := func(x, y int) bool {
+		x, y = x-quiet, y-quiet
+		return x >= 0 && y >= 0 && x < q.Size && y < q.Size && q.modules[y][x]
+	}
+	var b strings.Builder
+	for y := 0; y < n; y += 2 {
+		for x := 0; x < n; x++ {
+			fg, bg := 97, 107 // beyaz
+			if dark(x, y) {
+				fg = 30
+			}
+			if y+1 >= n || !dark(x, y+1) {
+				bg = 107
+			} else {
+				bg = 40
+			}
+			fmt.Fprintf(&b, "\x1b[%d;%dm▀", fg, bg)
+		}
+		b.WriteString("\x1b[0m\n")
+	}
+	return b.String()
+}
