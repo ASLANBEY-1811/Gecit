@@ -11,6 +11,8 @@ permissions:
   contents: write
 
 env:
+  # Merkezi sunucu adresi: GitHub > Settings > Secrets and variables > Actions > Variables > GECIT_DEFAULT_SERVER
+  GECIT_DEFAULT_SERVER: ${{ vars.GECIT_DEFAULT_SERVER }}
   GO_VERSION: "1.24"
   WINTUN_VERSION: "0.14.1"
   WINTUN_SHA256: "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
@@ -67,7 +69,7 @@ jobs:
           mkdir -p dist
           for A in amd64 arm64 arm; do
             N=gecit-$V-linux-$A; mkdir -p $N
-            CGO_ENABLED=0 GOOS=linux GOARCH=$A go build -trimpath -ldflags "-s -w" -o $N/gecit .
+            CGO_ENABLED=0 GOOS=linux GOARCH=$A go build -trimpath -ldflags "-s -w -X main.defaultServer=$GECIT_DEFAULT_SERVER" -o $N/gecit .
             cp README.md packaging/linux/* $N/
             tar czf dist/$N.tar.gz $N
           done
@@ -106,7 +108,7 @@ jobs:
             $b = "packaging\windows\build"
             Remove-Item -Recurse -Force $b -ErrorAction SilentlyContinue; New-Item -ItemType Directory $b | Out-Null
             $env:GOOS="windows"; $env:GOARCH=$a.go; $env:CGO_ENABLED="0"
-            go build -trimpath -ldflags "-s -w -H windowsgui" -o "$b\gecit.exe" .
+            go build -trimpath -ldflags "-s -w -H windowsgui -X main.defaultServer=$env:GECIT_DEFAULT_SERVER" -o "$b\gecit.exe" .
             if ($LASTEXITCODE -ne 0) { throw "go build" }
             Copy-Item "wintun\wintun\bin\$($a.go)\wintun.dll" $b
             Copy-Item README.md $b
@@ -128,8 +130,8 @@ jobs:
         run: |
           V=$(grep 'const version' main.go | cut -d'"' -f2)
           mkdir -p dist
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o gecit-arm64 .
-          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o gecit-amd64 .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.defaultServer=$GECIT_DEFAULT_SERVER" -o gecit-arm64 .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.defaultServer=$GECIT_DEFAULT_SERVER" -o gecit-amd64 .
           lipo -create -output gecit-universal gecit-arm64 gecit-amd64
           APP=build/Geçit.app
           mkdir -p build && cp -R packaging/macos/Gecit.app "$APP"
@@ -148,6 +150,7 @@ jobs:
           [ -n "$X" ] && sudo xcode-select -s "$X"
           xcodebuild -version; swiftc --version 2>&1 | head -1
           brew install xcodegen
+          printf '// Derlemede üretilir (GECIT_DEFAULT_SERVER)\nlet defaultServer = "%s"\n' "$GECIT_DEFAULT_SERVER" > mobile/ios/Shared/DefaultServer.swift
           cd mobile/ios && xcodegen generate
           xcodebuild -project Gecit.xcodeproj -scheme Gecit -configuration Release -sdk iphoneos \
             -destination 'generic/platform=iOS' -derivedDataPath build \

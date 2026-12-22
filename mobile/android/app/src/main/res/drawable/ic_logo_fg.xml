@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Geçit logosu: kemer + bağlı düğümler (web/icon.svg ile aynı geometri) -->
+<!-- Geçit simgesi: Selçuklu sekiz köşeli yıldızı (çini), ortasında bir kapı (web/icon.svg ile aynı) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
-    android:viewportWidth="128" android:viewportHeight="128">
-    <group android:scaleX="0.72" android:scaleY="0.72" android:pivotX="64" android:pivotY="64">
-        <path android:pathData="M34,104V62a30,30 0,0 1,60 0v42"
-            android:strokeColor="#3CCFC0" android:strokeWidth="13" android:strokeLineCap="round" />
-        <path android:pathData="M46,92L64,66L82,92"
-            android:strokeColor="#EAF7F5" android:strokeWidth="5"
-            android:strokeLineCap="round" android:strokeLineJoin="round" />
-        <path android:fillColor="#EAF7F5" android:pathData="M64,64m-9,0a9,9 0,1 1,18 0a9,9 0,1 1,-18 0" />
-        <path android:fillColor="#EAF7F5" android:pathData="M46,94m-7,0a7,7 0,1 1,14 0a7,7 0,1 1,-14 0" />
-        <path android:fillColor="#EAF7F5" android:pathData="M82,94m-7,0a7,7 0,1 1,14 0a7,7 0,1 1,-14 0" />
+    android:viewportWidth="100" android:viewportHeight="100">
+    <group android:scaleX="0.68" android:scaleY="0.68" android:pivotX="50" android:pivotY="50">
+        <path android:fillColor="#2DBDAF" android:pathData="M24,24h52v52h-52z" />
+        <group android:rotation="45" android:pivotX="50" android:pivotY="50">
+            <path android:fillColor="#2DBDAF" android:pathData="M24,24h52v52h-52z" />
+            <path android:strokeColor="#14306A" android:strokeWidth="2" android:pathData="M31,31h38v38h-38z" />
+        </group>
+        <path android:strokeColor="#14306A" android:strokeWidth="2" android:pathData="M31,31h38v38h-38z" />
+        <path android:fillColor="#14306A" android:pathData="M41,68V53a9,9 0,0 1,18 0v15z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M50,54m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
     </group>
 </vector>

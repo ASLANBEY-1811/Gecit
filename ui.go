@@ -194,7 +194,7 @@ func (u *uiServer) api(w http.ResponseWriter, r *http.Request) {
 		switch path {
 		case "status":
 			st := loadSettings(u.dir)
-			res = map[string]any{"status": u.eng.Status(), "profiles": u.profiles.List(), "settings": st}
+			res = map[string]any{"status": u.eng.Status(), "profiles": u.profiles.List(), "settings": st, "default_server": defaultServer}
 		case "connect":
 			name := str("profile")
 			var c ClientConfig
@@ -226,7 +226,11 @@ func (u *uiServer) api(w http.ResponseWriter, r *http.Request) {
 			pw, _ := body["password"].(string) // parola kırpılmaz
 			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 			var uri, name string
-			uri, err = appLogin(ctx, str("server"), str("email"), pw, str("signup") == "1", deviceHostname(), installID(u.dir))
+			server := str("server")
+			if server == "" {
+				server = defaultServer
+			}
+			uri, err = appLogin(ctx, server, str("email"), pw, str("signup") == "1", deviceHostname(), installID(u.dir))
 			cancel()
 			if err == nil {
 				name, err = u.profiles.Import(uri, "")

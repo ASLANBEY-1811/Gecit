@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 13+ temalı simge: tek renk sekiz köşeli yıldız, kapı boşluk olarak -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="100" android:viewportHeight="100">
+    <group android:scaleX="0.68" android:scaleY="0.68" android:pivotX="50" android:pivotY="50">
+        <path android:fillColor="#000000" android:fillType="evenOdd" android:pathData="M86.77,50.00L76.00,39.23L76.00,24.00L60.77,24.00L50.00,13.23L39.23,24.00L24.00,24.00L24.00,39.23L13.23,50.00L24.00,60.77L24.00,76.00L39.23,76.00L50.00,86.77L60.77,76.00L76.00,76.00L76.00,60.77z M41,68V53a9,9 0,0 1,18 0v15z" />
+    </group>
+</vector>

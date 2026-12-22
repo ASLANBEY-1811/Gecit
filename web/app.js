@@ -352,6 +352,12 @@
       const sv = localStorage.getItem("gecit-login-server"); if (sv) $("acct-server").value = sv;
       const em = localStorage.getItem("gecit-login-email"); if (em) $("acct-email").value = em;
     } catch (x) {}
+    // Merkezi sunucu uygulamaya gömülüyse adres sorulmaz
+    api("status").then((j) => {
+      if (!j.default_server) return;
+      for (const id of ["acct-server", "acct-server-label", "acct-server-hint"]) { const el = $(id); if (el) el.hidden = true; }
+      $("acct-server").required = false;
+    }, () => {});
     $("acct-form").onsubmit = (e) => {
       e.preventDefault();
       const b = $("acct-btn"); b.disabled = true; b.textContent = t("working");

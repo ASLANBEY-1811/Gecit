@@ -114,6 +114,11 @@ struct LoginView: View {
     @State private var error: String?
     @State private var task: Task<Void, Never>?
 
+    private var target: String {
+        let s = server.trimmingCharacters(in: .whitespaces)
+        return s.isEmpty ? defaultServer : s
+    }
+
     private var installID: String {
         if let id = UserDefaults.standard.string(forKey: "install_id") { return id }
         let id = UUID().uuidString
@@ -138,9 +143,11 @@ struct LoginView: View {
                     SecureField(LocalizedStringKey(signup ? "password_new" : "password"), text: $password)
                         .textContentType(signup ? .newPassword : .password)
                 }
-                Section(header: Text("server"), footer: Text("login_footer")) {
-                    TextField("vpn.ornek.com", text: $server)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                if defaultServer.isEmpty { // merkezi sunucu gömülüyse adres sorulmaz
+                    Section(header: Text("server"), footer: Text("login_footer")) {
+                        TextField("vpn.ornek.com", text: $server)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                    }
                 }
                 if let e = error { Section { Text(e).foregroundStyle(.red) } }
                 Section {
@@ -153,7 +160,7 @@ struct LoginView: View {
                             Spacer()
                         }
                     }
-                    .disabled(busy || email.isEmpty || password.isEmpty || server.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(busy || email.isEmpty || password.isEmpty || target.isEmpty)
                 }
             }
             .navigationTitle(Text("login_btn"))
@@ -169,7 +176,7 @@ struct LoginView: View {
         task = Task {
             defer { busy = false }
             do {
-                let client = try LoginClient(target: server)
+                let client = try LoginClient(target: target)
                 let uri = try await client.appLogin(email: email.trimmingCharacters(in: .whitespaces), password: password,
                                                     signup: signup, device: UIDevice.current.name, installID: installID)
                 password = ""

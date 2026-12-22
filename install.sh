@@ -266,6 +266,15 @@ fi
 if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
   firewall-cmd -q --permanent --add-port="$PORT/tcp" --add-port="$PORT/udp" && firewall-cmd -q --reload && ok "firewalld: $PORT/tcp+udp açık / open"
 fi
+# Oracle Cloud vb.: Ubuntu kalıbında iptables INPUT zinciri sonda REJECT ile gelir
+if iptables -S INPUT 2>/dev/null | grep -q -- "-j REJECT"; then
+  for proto in tcp udp; do
+    iptables -C INPUT -p $proto --dport "$PORT" -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p $proto --dport "$PORT" -j ACCEPT
+  done
+  if command -v netfilter-persistent >/dev/null 2>&1; then netfilter-persistent save >/dev/null 2>&1 || true
+  elif [ -d /etc/iptables ]; then iptables-save > /etc/iptables/rules.v4; fi
+  ok "iptables: $PORT/tcp+udp açık / open (kalıcı / persistent)"
+fi
 
 # --- servis / service ---
 if [ "$HAVE_SYSTEMD" -eq 1 ]; then

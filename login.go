@@ -16,6 +16,10 @@ import (
 	"time"
 )
 
+// defaultServer: merkezi hizmetin adresi (derlemede -X main.defaultServer=... ile gömülür).
+// Doluysa uygulama sunucu adresi sormaz; kullanıcı yalnızca e-posta ve parola yazar.
+var defaultServer = ""
+
 // Hesapla giriş (istemci): sunucudan kod alınır, kullanıcı tarayıcıda onaylar,
 // uygulama bağlantı adresini alıp profil olarak kaydeder.
 //
