@@ -10,6 +10,8 @@
 #   --source         sürüm paketi yerine kaynaktan derle / build from source
 #   --binary DOSYA   hazır gecit ikilisini kullan (çevrimdışı) / use a local binary
 #   --accounts       hesaplar + web konsolu (herkes kendi ağını açar) / accounts + web console
+#   --auto-cert      ücretsiz alan adı (IP.sslip.io) + Let's Encrypt sertifikası: uygulamalar
+#                    parmak izi istemez, adres yalnızca alan adıdır (TCP 80 da açık olmalı)
 #   --relay AD       bu sunucuyu bölgesel aktarıcı yap (ör. --relay Frankfurt) / make this a regional relay
 #   --uninstall      kaldır (yapılandırma /etc/gecit'te kalır) / remove (keeps /etc/gecit)
 #
@@ -26,6 +28,7 @@ BINARY=""
 UNINSTALL=0
 ACCOUNTS=0
 RELAY=""
+AUTOCERT=0
 ETC=/etc/gecit
 BIN=/usr/local/bin/gecit
 UNIT=/etc/systemd/system/gecit.service
@@ -44,6 +47,7 @@ while [ $# -gt 0 ]; do
     --uninstall) UNINSTALL=1; shift ;;
     --accounts) ACCOUNTS=1; shift ;;
     --relay) RELAY="${2:?}"; shift 2 ;;
+    --auto-cert) AUTOCERT=1; shift ;;
     -h|--help) sed -n '2,16p' "$0" 2>/dev/null || true; exit 0 ;;
     *) die "bilinmeyen seçenek / unknown option: $1" ;;
   esac
@@ -245,6 +249,9 @@ if [ ! -f "$ETC/server.json" ]; then
     [ -n "$HOST" ] || die "genel IP algılanamadı; --host ile verin / could not detect public IP; pass --host"
     say "sunucu adresi / server address: $HOST"
   fi
+  if [ "$AUTOCERT" -eq 1 ]; then
+    case "$HOST" in *[!0-9.]*) ;; *) HOST="$(echo "$HOST" | tr . -).sslip.io"; say "alan adı / domain: $HOST" ;; esac
+  fi
   SUBNET=10.8.0.0/24
   [ "$ACCOUNTS" -eq 1 ] && SUBNET=100.64.0.0/16 # çok sayıda hesap ve cihaz için geniş ağ
   "$BIN" init -dir "$ETC" -sni "$HOST" -listen ":$PORT" -subnet "$SUBNET" >/dev/null
@@ -274,6 +281,33 @@ if iptables -S INPUT 2>/dev/null | grep -q -- "-j REJECT"; then
   if command -v netfilter-persistent >/dev/null 2>&1; then netfilter-persistent save >/dev/null 2>&1 || true
   elif [ -d /etc/iptables ]; then iptables-save > /etc/iptables/rules.v4; fi
   ok "iptables: $PORT/tcp+udp açık / open (kalıcı / persistent)"
+fi
+
+# --- Let's Encrypt (isteğe bağlı) ---
+if [ "$AUTOCERT" -eq 1 ]; then
+  CN=$(grep -o '"sni": *"[^"]*"' "$ETC/server.json" | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+  LE=/etc/letsencrypt/live/$CN
+  if [ ! -s "$LE/fullchain.pem" ]; then
+    if iptables -S INPUT 2>/dev/null | grep -q -- "-j REJECT"; then
+      iptables -C INPUT -p tcp --dport 80 -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p tcp --dport 80 -j ACCEPT
+      command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save >/dev/null 2>&1 || true
+    fi
+    command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active" && ufw allow 80/tcp >/dev/null
+    command -v certbot >/dev/null 2>&1 || { say "certbot kuruluyor / installing certbot"; pkg_install certbot || true; }
+    if command -v certbot >/dev/null 2>&1; then
+      say "Let's Encrypt sertifikası alınıyor / requesting certificate: $CN"
+      certbot certonly --standalone --non-interactive --agree-tos --register-unsafely-without-email -d "$CN" >/dev/null 2>&1 || true
+    fi
+  fi
+  if [ -s "$LE/fullchain.pem" ]; then
+    "$BIN" setcert -config "$ETC/server.json" -cert "$LE/fullchain.pem" -key "$LE/privkey.pem" >/dev/null
+    mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+    printf '#!/bin/sh\nsystemctl reload gecit 2>/dev/null || true\n' > /etc/letsencrypt/renewal-hooks/deploy/gecit.sh
+    chmod 755 /etc/letsencrypt/renewal-hooks/deploy/gecit.sh
+    ok "gerçek sertifika / real certificate: $CN (kendiliğinden yenilenir / auto-renews)"
+  else
+    say "sertifika alınamadı, kendinden imzalı sertifikayla devam (TCP 80 açık mı?) / could not get a certificate, keeping self-signed (is TCP 80 open?)"
+  fi
 fi
 
 # --- servis / service ---
