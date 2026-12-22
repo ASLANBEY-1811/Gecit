@@ -101,9 +101,11 @@ class MainActivity : Activity() {
                    top: Int = 0, bottom: Int = 0) = LinearLayout.LayoutParams(w, h).apply { topMargin = dp(top); bottomMargin = dp(bottom) }
 
     private fun logo(size: Int) = ImageView(this).apply {
-        setImageResource(R.drawable.ic_logo_fg)
+        setImageResource(R.drawable.ic_mark)
         background = rounded(c(R.color.logo_bg), size / 4)
         scaleType = ImageView.ScaleType.FIT_CENTER
+        val pad = dp(size) / 9
+        setPadding(pad, pad, pad, pad)
         layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
         contentDescription = getString(R.string.app_name)
     }

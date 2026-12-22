@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Bildirim simgesi: sekiz köşeli yıldız, kapı boşluk olarak (tek renk) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp" android:height="24dp" android:viewportWidth="128" android:viewportHeight="128">
-    <path android:pathData="M34,110V62a30,30 0,0 1,60 0v48"
-        android:strokeColor="#FFFFFF" android:strokeWidth="16" android:strokeLineCap="round" />
-    <path android:fillColor="#FFFFFF" android:pathData="M64,72m-11,0a11,11 0,1 1,22 0a11,11 0,1 1,-22 0" />
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="100" android:viewportHeight="100">
+    <group android:scaleX="1.25" android:scaleY="1.25" android:pivotX="50" android:pivotY="50">
+        <path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M86.77,50.00L76.00,39.23L76.00,24.00L60.77,24.00L50.00,13.23L39.23,24.00L24.00,24.00L24.00,39.23L13.23,50.00L24.00,60.77L24.00,76.00L39.23,76.00L50.00,86.77L60.77,76.00L76.00,76.00L76.00,60.77z M41,68V53a9,9 0,0 1,18 0v15z" />
+    </group>
 </vector>

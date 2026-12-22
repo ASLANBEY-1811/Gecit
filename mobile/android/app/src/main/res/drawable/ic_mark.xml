@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Uygulama içi logo (kutusuz alan payı yok). Geçit simgesi: Selçuklu sekiz köşeli yıldızı (çini), ortasında bir kapı (web/icon.svg ile aynı) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="100" android:viewportHeight="100">
+    <group android:scaleX="0.98" android:scaleY="0.98" android:pivotX="50" android:pivotY="50">
+        <path android:fillColor="#2DBDAF" android:pathData="M24,24h52v52h-52z" />
+        <group android:rotation="45" android:pivotX="50" android:pivotY="50">
+            <path android:fillColor="#2DBDAF" android:pathData="M24,24h52v52h-52z" />
+            <path android:strokeColor="#14306A" android:strokeWidth="2" android:pathData="M31,31h38v38h-38z" />
+        </group>
+        <path android:strokeColor="#14306A" android:strokeWidth="2" android:pathData="M31,31h38v38h-38z" />
+        <path android:fillColor="#14306A" android:pathData="M41,68V53a9,9 0,0 1,18 0v15z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M50,54m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+    </group>
+</vector>
